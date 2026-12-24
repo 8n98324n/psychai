@@ -1,0 +1,73 @@
+<div align="center">
+
+# psychai
+
+**面向心理學與多模態行為科學之開源 Python 資料科學工具包**
+
+[English](./README.md) | **繁體中文** | [简体中文](./README.zh-CN.md)
+
+</div>
+
+---
+
+`psychai` 是一套獨立、可重複使用、採嚴格物件導向設計的 Python 函式庫（46 個模組、16,149 行程式碼），專為心理學、情感計算與計算社會科學研究打造。研究者可直接於 Python 腳本或 Jupyter Notebook 呼叫使用，亦可作為 [PsychAI Research Assistant](../research_assistant) 圖形化工作台的確定性底層運算引擎。
+
+## 三層式架構設計
+
+1. **第一層 — 唯讀資料載入與九大模態萃取**：統一三步驟分析介面（`generate_visual_demo` 視覺預覽、`extract_all_features` 批次萃取、`analyze_univariate` 單變項初篩），涵蓋臉部表情、語音韻律、文本語意、眼動、熱影像、身體姿態、步態動態、心搏變異率（HRV/rPPG）與皮電反應（EDA/GSR）。
+2. **第二層 — 多模態融合、統計、心理計量與機器學習／強化學習**：內建 4 種跨模態融合策略（`early` / `late` / `stacking` / `weighted`）、10 項傳統與重抽樣統計（`PSYCHAI_STATS_REGISTRY`）、4 項心理計量模組（`PSYCHAI_PSYCH_REGISTRY`）與 15 項監督式／非監督式／強化學習模型（`PSYCHAI_ML_REGISTRY`），具備防洩漏切分與二維 PCA 決策邊界診斷。
+3. **第三層 — 模態路由大語言模型分析**：整合 `ModelModalityRouter`、`FeatureVerbalizer`（將行為生理數值特徵轉譯為標準化心理學自然語言提示）、7 種推論與適應策略（`zero_shot`, `cot`, `knowledge_inj`, `few_shot`, `agentic`, `lora_sft`, `head_ft`）與受試者層級 JSONL 斷點續傳快取。
+
+所有分析器皆回傳統一的三段式可解釋結果字典（`part1` 模型診斷視覺化、`part2` 結構化數值表、`part3` 300-DPI 英文發表級圖檔與統計摘要），並內建機率校準（ECE/Brier）與千次置換檢定。
+
+## 安裝方式
+
+```bash
+git clone https://github.com/8n98324n/psychai.git
+cd psychai
+pip install -e .
+```
+
+## 核心模組（`src/psychai/`）
+
+- `psychai.facial_expression` — MediaPipe 478 特徵點與臉部動作單元萃取
+- `psychai.unimodal` — 統一三步驟單模態分析器（`AudioProsodyAnalyzer`、搭載 POPL-v1 之 `TextSemanticAnalyzer`、`PhysioSignalAnalyzer`）
+- `psychai.multimodal` — 特徵層與決策層多模態融合（`MultimodalFuser`：早期 / 晚期 / 堆疊 / 加權 / 混合）
+- `psychai.statistics` — 10 項經典統計與拔靴／置換檢定模組（支援 APA 報告）
+- `psychai.psychometrics` — 評分者信度、EFA/CFA、IRT 與心理網絡分析
+- `psychai.machine_learning` — 15 項監督式、非監督式與強化學習分析器（含防洩漏機制）
+- `psychai.llm` — `ModelModalityRouter`、`FeatureVerbalizer`、7 大語言模型策略與 JSONL 快取
+- `psychai.rigor` — 校準誤差（ECE/Brier）、置換負對照與受試者分組防洩漏檢核（`ScientificRigorEvaluator`）
+- `psychai.document` 與 `psychai.publishing` — 雙欄學術 PDF 版面萃取（`PdfLayoutExtractor`）與投稿前合規稽核（`PresubmissionAuditor`）
+- `psychai.i18n`、`psychai.utils`、`psychai.visualization`、`psychai.data`、`psychai.cloud` — 多語系字體（`LocalizationManager`）、模型權重快取（`ModelCacheManager`）、300-DPI 繪圖與資料工具
+
+## 測試與品質驗證
+
+```bash
+pip install -e ".[dev]"
+pytest
+flake8 src/psychai
+```
+
+## 教學範例與配套工作台
+
+- **完整可重現教學範例（7 項心理學公開資料集實例）**：[`tutorials/tutorial_1`](https://github.com/8n98324n/tutorials/tree/main/tutorial_1)
+- **零程式碼圖形化科研工作台**：[PsychAI Research Assistant](../research_assistant)
+
+
+## 授權條款與引用方式
+
+本專案採用 **GNU Affero General Public License v3.0（AGPL-3.0）** 開源授權，完整條款請參閱 [`LICENSE`](./LICENSE)。
+
+若您在研究、軟體或學術論文中使用 `psychai`，請點擊 GitHub 右側的 **「Cite this repository」** 或參考 [`CITATION.cff`](./CITATION.cff) 引用本專案：
+
+```bibtex
+@software{liu2026psychai,
+  author  = {Liu, Ivan},
+  title   = {psychai: An Open-Source Python Data Science Toolkit for Psychology \& Multimodal Behavioral Science},
+  version = {0.2.0},
+  year    = {2026},
+  license = {AGPL-3.0},
+  url     = {https://github.com/8n98324n/psychai}
+}
+```

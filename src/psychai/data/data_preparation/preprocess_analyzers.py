@@ -1,0 +1,1176 @@
+# Copyright (c) 2026 Ivan Liu.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+"""Reusable Strict-OOP Data Preprocessing, Dimensionality Reduction & Feature Engineering Analyzers.
+
+Organized into 3 data-science stages:
+  (1) Standard Data Cleaning & Scaling:
+      - missing_impute:    Missing-value audit & Mean/Median/KNN imputation
+      - outlier_winsorize: IQR / Z-score outlier detection & winsorization
+      - scaling_transform: Z-score / Min-Max / Robust scaling & Yeo-Johnson skewness correction
+      - encode_balance:    Categorical encoding & target class-imbalance diagnostics
+  (2) Dimensionality Reduction:
+      - pca_dr:            PCA scree plot, cumulative variance & 2D projection
+      - tsne_dr:           t-SNE nonlinear manifold 2D embedding
+      - lda_dr:            Supervised Linear Discriminant Analysis (LDA) projection
+  (3) Feature Engineering:
+      - poly_interaction:  Degree-2 polynomial & pairwise interaction features
+      - feature_selection: VIF collinearity audit + Mutual Info / RF importance Top-K selection
+      - aggregate_ratio:   Standardized composite, dispersion & ratio features
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy import stats
+from sklearn.decomposition import PCA
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.feature_selection import mutual_info_classif, mutual_info_regression
+from sklearn.impute import KNNImputer
+from sklearn.manifold import TSNE
+from sklearn.preprocessing import MinMaxScaler, PolynomialFeatures, PowerTransformer, RobustScaler, StandardScaler
+
+from psychai.statistics.stats_analyzers import BaseStatsAnalyzer
+
+
+class BasePreprocessAnalyzer(BaseStatsAnalyzer):
+    """Base class for Stage 4 Data Preprocessing, Dimensionality Reduction & Feature Engineering."""
+
+    CATEGORY = "cleaning"
+
+    def __init__(self, project_id: str, data_roots: List[Path], output_dir: Path) -> None:
+        super().__init__(project_id=project_id, data_roots=data_roots, output_dir=output_dir)
+        self.fig_dir = self.output_dir / "figures" / "preprocess"
+        self.data_dir = self.output_dir / "data" / "preprocess"
+        self.fig_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    def _load_target_table(
+        self, variable_spec: Optional[Dict[str, Any]] = None
+    ) -> Tuple[pd.DataFrame, str, List[str], Optional[str]]:
+        """Load user-selected table/features/target or auto-discover the primary tabular dataset."""
+        spec = variable_spec if isinstance(variable_spec, dict) else {}
+        explicit_path = str(spec.get("tablePath") or "").strip()
+        explicit_cols = [str(c) for c in (spec.get("featureCols") or []) if str(c).strip()]
+        target_col = str(spec.get("targetCol") or "").strip() or None
+        skip = {"pid", "participant_id", "subject_id", "id", "export_row", "unnamed: 0", "fold", "split"}
+
+        df: Optional[pd.DataFrame] = None
+        src_name = ""
+
+        if explicit_path:
+            fp = Path(explicit_path)
+            if fp.exists() and fp.is_file():
+                try:
+                    df = pd.read_excel(fp) if fp.suffix.lower() in (".xlsx", ".xls") else pd.read_csv(fp)
+                    src_name = fp.name
+                except Exception:
+                    df = None
+
+        if df is None:
+            csvs = self._discover_csvs()
+            for fp in csvs:
+                try:
+                    cand = pd.read_csv(fp)
+                except Exception:
+                    continue
+                if len(cand) >= 8 and len(cand.columns) >= 2:
+                    df = cand
+                    src_name = fp.name
+                    break
+
+        if df is None:
+            df, src_name, _ = self._load_primary_numeric_table()
+
+        all_num = [
+            str(c)
+            for c in df.columns
+            if str(c).strip().lower() not in skip
+            and not str(c).lower().startswith("unnamed")
+            and pd.api.types.is_numeric_dtype(df[c])
+            and df[c].dropna().nunique() >= 2
+        ]
+        if explicit_cols:
+            feat_cols = [c for c in explicit_cols if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+            if not feat_cols:
+                feat_cols = all_num[:12]
+        else:
+            feat_cols = all_num[:12]
+
+        if target_col and target_col not in df.columns:
+            target_col = None
+        if target_col and target_col in feat_cols and len(feat_cols) > 2:
+            feat_cols = [c for c in feat_cols if c != target_col]
+
+        return df, src_name, feat_cols, target_col
+
+    def _save_processed_csv(self, df: pd.DataFrame, filename: str) -> str:
+        out_p = self.data_dir / filename
+        df.to_csv(out_p, index=False, encoding="utf-8-sig")
+        return str(out_p)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# (1) Standard Data Science Cleaning & Scaling
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class MissingImputeAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "missing_impute"
+    METHOD_TITLE = "缺失值診斷與填補 (Missing Value Imputation)"
+    CATEGORY = "cleaning"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        p = params or {}
+        strategy = str(p.get("strategy") or "knn").lower()  # knn | median | mean | drop
+        df, src_name, feat_cols, _ = self._load_target_table(variable_spec)
+        if not feat_cols:
+            raise RuntimeError("找不到可供缺失值檢核的數值欄位。")
+
+        sub = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        miss_before = sub.isna().sum()
+        miss_pct = (miss_before / max(len(sub), 1) * 100.0).round(2)
+
+        # Part 1: Missingness bar chart
+        fig1, ax1 = plt.subplots(figsize=(7.6, 3.6), dpi=220)
+        y_pos = np.arange(len(feat_cols))
+        colors = ["#dc2626" if v > 10 else ("#f59e0b" if v > 0 else "#059669") for v in miss_pct.values]
+        ax1.barh(y_pos, miss_pct.values, color=colors, height=0.6)
+        ax1.set_yticks(y_pos)
+        ax1.set_yticklabels([c[:22] for c in feat_cols], fontsize=8.5)
+        ax1.set_xlabel("Missing Rate (%)", fontsize=9.5, fontweight="bold")
+        ax1.set_title(f"Missing Value Audit ({src_name}, N={len(sub)})", fontsize=10, fontweight="bold", loc="left")
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p1_path = self.fig_dir / "missing_part1_audit.png"
+        self._save_fig(fig1, p1_path)
+
+        # Apply imputation
+        out_df = df.copy()
+        if strategy == "drop":
+            valid_mask = sub.notna().all(axis=1)
+            out_df = out_df.loc[valid_mask].reset_index(drop=True)
+            imp_sub = out_df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        elif strategy == "mean":
+            imp_sub = sub.fillna(sub.mean())
+            out_df[feat_cols] = imp_sub
+        elif strategy == "median":
+            imp_sub = sub.fillna(sub.median())
+            out_df[feat_cols] = imp_sub
+        else:
+            k_nn = max(2, min(5, len(sub) - 1))
+            imputer = KNNImputer(n_neighbors=k_nn)
+            imp_vals = imputer.fit_transform(sub.values)
+            imp_sub = pd.DataFrame(imp_vals, columns=feat_cols, index=sub.index)
+            out_df[feat_cols] = imp_sub
+
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_{strategy}.csv")
+        miss_after = imp_sub.isna().sum()
+
+        rows = []
+        for c in feat_cols:
+            rows.append(
+                {
+                    "欄位名稱": c,
+                    "填補前缺失數": f"{int(miss_before[c])} ({miss_pct[c]:.1f}%)",
+                    "填補後缺失數": str(int(miss_after[c])),
+                    "原始均值±SD": f"{sub[c].mean():.3f} ± {sub[c].std():.3f}" if sub[c].notna().any() else "-",
+                    "填補後均值±SD": (
+                        f"{imp_sub[c].mean():.3f} ± {imp_sub[c].std():.3f}" if imp_sub[c].notna().any() else "-"
+                    ),
+                }
+            )
+
+        # Part 3: Before vs After Mean/SD stability plot
+        fig3, ax3 = plt.subplots(figsize=(7.6, 3.8), dpi=220)
+        x = np.arange(len(feat_cols))
+        w = 0.36
+        b_means = [float(sub[c].mean()) if sub[c].notna().any() else 0.0 for c in feat_cols]
+        a_means = [float(imp_sub[c].mean()) if imp_sub[c].notna().any() else 0.0 for c in feat_cols]
+        ax3.bar(x - w / 2, b_means, width=w, label="Before", color="#94a3b8")
+        ax3.bar(x + w / 2, a_means, width=w, label=f"After ({strategy.upper()})", color="#2563eb")
+        ax3.set_xticks(x)
+        ax3.set_xticklabels([c[:12] for c in feat_cols], rotation=28, ha="right", fontsize=8.2)
+        ax3.set_ylabel("Feature Mean", fontsize=9.5, fontweight="bold")
+        ax3.set_title("Distribution Stability: Before vs. After Imputation", fontsize=10, fontweight="bold", loc="left")
+        ax3.legend(frameon=False, fontsize=8.5)
+        ax3.spines["top"].set_visible(False)
+        ax3.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "missing_part3_after.png"
+        self._save_fig(fig3, p3_path)
+
+        total_before = int(miss_before.sum())
+        total_after = int(miss_after.sum())
+        apa = (
+            f"Missing-value diagnostics on {src_name} (N = {len(df)}, {len(feat_cols)} variables) "
+            f"detected {total_before} missing cells; after applying {strategy.upper()} handling, "
+            f"{total_after} missing cells remained (N_final = {len(out_df)}). Output saved to {Path(saved_csv).name}."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"🩹 {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": "各欄位缺失比例診斷圖",
+                "summary": f"掃描 {len(feat_cols)} 欄，共偵測 {total_before} 處缺失值；策略：{strategy.upper()}。",
+                "imageUrl": self._img_url(p1_path),
+            },
+            "part2": {
+                "title": "缺失值填補前後統計對照表",
+                "columns": ["欄位名稱", "填補前缺失數", "填補後缺失數", "原始均值±SD", "填補後均值±SD"],
+                "rows": rows,
+            },
+            "part3": {"title": "填補前後特徵均值穩定性檢核", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.MissingImputeAnalyzer",
+        }
+
+
+class OutlierWinsorizeAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "outlier_winsorize"
+    METHOD_TITLE = "離群值偵測與縮尾處理 (Outlier Detection & Winsorizing)"
+    CATEGORY = "cleaning"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        p = params or {}
+        method = str(p.get("method") or "iqr").lower()  # iqr | zscore
+        df, src_name, feat_cols, _ = self._load_target_table(variable_spec)
+        if not feat_cols:
+            raise RuntimeError("找不到可供離群值檢核的數值欄位。")
+
+        sub = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        out_df = df.copy()
+        cleaned = sub.copy()
+
+        rows = []
+        outlier_counts = []
+        for c in feat_cols:
+            s = sub[c].dropna()
+            if len(s) < 5:
+                outlier_counts.append(0)
+                continue
+            if method == "zscore":
+                mu, sd = float(s.mean()), float(s.std(ddof=0)) or 1e-8
+                lo, hi = mu - 3.0 * sd, mu + 3.0 * sd
+            else:
+                q1, q3 = float(s.quantile(0.25)), float(s.quantile(0.75))
+                iqr = max(q3 - q1, 1e-8)
+                lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+            n_out = int(((sub[c] < lo) | (sub[c] > hi)).sum())
+            outlier_counts.append(n_out)
+            cleaned[c] = sub[c].clip(lower=lo, upper=hi)
+            out_df[c] = cleaned[c]
+            rows.append(
+                {
+                    "欄位名稱": c,
+                    "離群點數": f"{n_out} ({n_out / max(len(s), 1) * 100:.1f}%)",
+                    "合理下界": f"{lo:.3f}",
+                    "合理上界": f"{hi:.3f}",
+                    "處理前極值範圍": f"[{s.min():.2f}, {s.max():.2f}]",
+                    "縮尾後範圍": f"[{cleaned[c].min():.2f}, {cleaned[c].max():.2f}]",
+                }
+            )
+
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_{method}.csv")
+
+        # Part 1: Outlier count per feature
+        fig1, ax1 = plt.subplots(figsize=(7.6, 3.5), dpi=220)
+        y_pos = np.arange(len(feat_cols))
+        ax1.barh(y_pos, outlier_counts, color=["#dc2626" if n > 0 else "#059669" for n in outlier_counts], height=0.6)
+        ax1.set_yticks(y_pos)
+        ax1.set_yticklabels([c[:22] for c in feat_cols], fontsize=8.5)
+        ax1.set_xlabel("Detected Outliers (Count)", fontsize=9.5, fontweight="bold")
+        ax1.set_title(f"Outlier Detection ({method.upper()}, {src_name})", fontsize=10, fontweight="bold", loc="left")
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p1_path = self.fig_dir / "outlier_part1_counts.png"
+        self._save_fig(fig1, p1_path)
+
+        # Part 3: Standardized Boxplot Before vs After (top 6 features)
+        top6 = feat_cols[:6]
+        fig3, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(10.2, 3.8), dpi=220)
+        z_before = [(sub[c].dropna() - sub[c].mean()) / (sub[c].std() or 1.0) for c in top6]
+        z_after = [(cleaned[c].dropna() - cleaned[c].mean()) / (cleaned[c].std() or 1.0) for c in top6]
+        ax_l.boxplot(z_before, labels=[c[:10] for c in top6], patch_artist=True, boxprops=dict(facecolor="#fee2e2"))
+        ax_l.set_title("Before Winsorizing (Z-Scale)", fontsize=9.5, fontweight="bold")
+        ax_l.tick_params(axis="x", rotation=25, labelsize=8)
+        ax_r.boxplot(z_after, labels=[c[:10] for c in top6], patch_artist=True, boxprops=dict(facecolor="#dcfce7"))
+        ax_r.set_title("After Winsorizing (Z-Scale)", fontsize=9.5, fontweight="bold")
+        ax_r.tick_params(axis="x", rotation=25, labelsize=8)
+        for ax in (ax_l, ax_r):
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "outlier_part3_box.png"
+        self._save_fig(fig3, p3_path)
+
+        tot_out = sum(outlier_counts)
+        apa = (
+            f"Outlier screening using the {method.upper()} criterion across {len(feat_cols)} variables in {src_name} "
+            f"(N = {len(df)}) identified {tot_out} extreme values, which were winsorized to boundary thresholds "
+            f"while preserving all participants (saved to {Path(saved_csv).name})."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"✂️ {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": "各欄位離群點數量診斷圖",
+                "summary": f"依 {method.upper()} 準則共偵測並縮尾 {tot_out} 個離群值（保留全部 N = {len(df)} 樣本）。",
+                "imageUrl": self._img_url(p1_path),
+            },
+            "part2": {
+                "title": "離群值邊界與縮尾對照表",
+                "columns": ["欄位名稱", "離群點數", "合理下界", "合理上界", "處理前極值範圍", "縮尾後範圍"],
+                "rows": rows,
+            },
+            "part3": {"title": "縮尾前後標準化箱型圖對照", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.OutlierWinsorizeAnalyzer",
+        }
+
+
+class ScalingTransformAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "scaling_transform"
+    METHOD_TITLE = "標準化、歸一化與偏態轉換 (Scaling & Power Transform)"
+    CATEGORY = "cleaning"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        p = params or {}
+        scaler_name = str(p.get("scaler") or "zscore").lower()  # zscore | minmax | robust | yeo_johnson
+        df, src_name, feat_cols, _ = self._load_target_table(variable_spec)
+        if not feat_cols:
+            raise RuntimeError("找不到可供標準化與偏態轉換的數值欄位。")
+
+        sub = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        filled = sub.fillna(sub.median())
+        if scaler_name == "minmax":
+            sc = MinMaxScaler()
+        elif scaler_name == "robust":
+            sc = RobustScaler()
+        elif scaler_name == "yeo_johnson":
+            sc = PowerTransformer(method="yeo-johnson", standardize=True)
+        else:
+            sc = StandardScaler()
+
+        trans_vals = sc.fit_transform(filled.values)
+        trans_df = pd.DataFrame(trans_vals, columns=feat_cols, index=filled.index)
+        out_df = df.copy()
+        out_df[feat_cols] = trans_df
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_{scaler_name}.csv")
+
+        sk_before = [float(stats.skew(filled[c].values)) for c in feat_cols]
+        sk_after = [float(stats.skew(trans_df[c].values)) for c in feat_cols]
+
+        rows = []
+        for i, c in enumerate(feat_cols):
+            rows.append(
+                {
+                    "欄位名稱": c,
+                    "轉換前偏態 (Skew)": f"{sk_before[i]:+.3f}",
+                    "轉換後偏態 (Skew)": f"{sk_after[i]:+.3f}",
+                    "轉換後均值": f"{trans_df[c].mean():+.3f}",
+                    "轉換後標準差": f"{trans_df[c].std():.3f}",
+                }
+            )
+
+        # Part 1: Skewness Before vs After
+        fig1, ax1 = plt.subplots(figsize=(7.8, 3.6), dpi=220)
+        x = np.arange(len(feat_cols))
+        w = 0.36
+        ax1.bar(x - w / 2, np.abs(sk_before), width=w, label="Before |Skew|", color="#f59e0b")
+        ax1.bar(x + w / 2, np.abs(sk_after), width=w, label=f"After ({scaler_name})", color="#0f766e")
+        ax1.axhline(1.0, color="#dc2626", linestyle="--", linewidth=1.0, label="|Skew| = 1.0 threshold")
+        ax1.set_xticks(x)
+        ax1.set_xticklabels([c[:12] for c in feat_cols], rotation=28, ha="right", fontsize=8.2)
+        ax1.set_ylabel("|Skewness|", fontsize=9.5, fontweight="bold")
+        ax1.set_title(
+            f"Skewness Diagnostic ({scaler_name.upper()}, {src_name})", fontsize=10, fontweight="bold", loc="left"
+        )
+        ax1.legend(frameon=False, fontsize=8.2)
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p1_path = self.fig_dir / "scaling_part1_skew.png"
+        self._save_fig(fig1, p1_path)
+
+        # Part 3: Distribution overlay for top 3 most skewed features
+        order = np.argsort(np.abs(sk_before))[::-1][: min(3, len(feat_cols))]
+        fig3, axes = plt.subplots(1, len(order), figsize=(3.6 * len(order), 3.4), dpi=220)
+        if len(order) == 1:
+            axes = [axes]
+        for ax, idx in zip(axes, order):
+            col = feat_cols[idx]
+            ax.hist(trans_df[col].values, bins=18, color="#2563eb", alpha=0.78, edgecolor="#fff")
+            ax.set_title(f"{col[:16]}\n(skew={sk_after[idx]:+.2f})", fontsize=9, fontweight="bold")
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "scaling_part3_dist.png"
+        self._save_fig(fig3, p3_path)
+
+        apa = (
+            f"All {len(feat_cols)} continuous variables in {src_name} (N = {len(df)}) were transformed via "
+            f"{scaler_name.upper()}; mean absolute skewness changed from {np.mean(np.abs(sk_before)):.2f} "
+            f"to {np.mean(np.abs(sk_after)):.2f} (saved to {Path(saved_csv).name})."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"⚖️ {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": "轉換前後絕對偏態對照圖",
+                "summary": f"已對 {len(feat_cols)} 欄執行 {scaler_name.upper()} 轉換並輸出新檔。",
+                "imageUrl": self._img_url(p1_path),
+            },
+            "part2": {
+                "title": "尺度轉換與偏態檢核表",
+                "columns": ["欄位名稱", "轉換前偏態 (Skew)", "轉換後偏態 (Skew)", "轉換後均值", "轉換後標準差"],
+                "rows": rows,
+            },
+            "part3": {"title": "高偏態欄位轉換後分佈直方圖", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.ScalingTransformAnalyzer",
+        }
+
+
+class EncodeBalanceAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "encode_balance"
+    METHOD_TITLE = "類別編碼與樣本平衡檢核 (Encoding & Class Balance)"
+    CATEGORY = "cleaning"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        df, src_name, _, target_col = self._load_target_table(variable_spec)
+        cat_cols = [
+            str(c)
+            for c in df.columns
+            if (not pd.api.types.is_numeric_dtype(df[c]) or df[c].dropna().nunique() <= 8)
+            and not str(c).lower().startswith("unnamed")
+            and str(c).lower() not in {"pid", "participant_id", "subject_id", "id"}
+            and 2 <= df[c].dropna().nunique() <= 20
+        ]
+        if target_col and target_col not in cat_cols and df[target_col].dropna().nunique() <= 20:
+            cat_cols.insert(0, target_col)
+        if not cat_cols:
+            raise RuntimeError("資料表中未偵測到可供編碼或平衡檢核的類別欄位（2–20 類別）。")
+
+        focus_col = target_col if (target_col and target_col in cat_cols) else cat_cols[0]
+        vc = df[focus_col].astype(str).value_counts()
+        probs = vc.values / max(vc.sum(), 1)
+        entropy = float(-np.sum(probs * np.log2(np.clip(probs, 1e-12, 1.0))))
+        max_ent = math.log2(max(len(vc), 2))
+        imb_ratio = float(vc.max() / max(vc.min(), 1))
+
+        # One-hot encode non-target categoricals
+        encode_cols = [c for c in cat_cols[:6] if c != focus_col]
+        out_df = pd.get_dummies(df, columns=encode_cols, drop_first=False, dtype=int) if encode_cols else df.copy()
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_encoded.csv")
+
+        fig1, ax1 = plt.subplots(figsize=(7.2, 3.6), dpi=220)
+        ax1.bar(vc.index.astype(str), vc.values, color="#4f46e5", alpha=0.88)
+        for i, v in enumerate(vc.values):
+            ax1.text(
+                i,
+                v + max(vc.values) * 0.02,
+                f"{v} ({v/vc.sum()*100:.1f}%)",
+                ha="center",
+                fontsize=8.5,
+                fontweight="bold",
+            )
+        ax1.set_ylabel("Sample Count", fontsize=9.5, fontweight="bold")
+        ax1.set_title(
+            f"Class Balance Audit: {focus_col} (Imbalance Ratio = {imb_ratio:.2f}:1)",
+            fontsize=10,
+            fontweight="bold",
+            loc="left",
+        )
+        ax1.tick_params(axis="x", rotation=20, labelsize=8.5)
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p1_path = self.fig_dir / "encode_part1_balance.png"
+        self._save_fig(fig1, p1_path)
+
+        rows = [
+            {
+                "類別名稱": str(k),
+                "樣本數": str(int(v)),
+                "佔比": f"{v / vc.sum() * 100:.1f}%",
+                "狀態": "⚠️ 偏少" if v < vc.max() / 2.5 else "✅ 均衡",
+            }
+            for k, v in vc.items()
+        ]
+        apa = (
+            f"Categorical encoding & balance diagnostics on {src_name} ({focus_col}, K = {len(vc)} classes, N = {int(vc.sum())}) "
+            f"yielded an imbalance ratio of {imb_ratio:.2f}:1 (normalized Shannon entropy = {entropy / max_ent:.2f}); "
+            f"{len(encode_cols)} categorical covariates were one-hot encoded (final columns = {out_df.shape[1]})."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"🏷️ {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": f"目標分組 ({focus_col}) 樣本平衡分佈圖",
+                "summary": f"不平衡比 {imb_ratio:.2f}:1，已對 {len(encode_cols)} 個類別變項完成 One-Hot 編碼。",
+                "imageUrl": self._img_url(p1_path),
+            },
+            "part2": {
+                "title": "各類別樣本分佈與平衡診斷表",
+                "columns": ["類別名稱", "樣本數", "佔比", "狀態"],
+                "rows": rows,
+            },
+            "part3": {"title": "編碼與樣本平衡診斷報告", "imageUrl": self._img_url(p1_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.EncodeBalanceAnalyzer",
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# (2) Dimensionality Reduction (PCA / t-SNE / LDA)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class PcaReductionAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "pca_dr"
+    METHOD_TITLE = "PCA 主成分降維 (Principal Component Analysis)"
+    CATEGORY = "dim_reduction"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        p = params or {}
+        n_comp_req = int(p.get("n_components") or 3)
+        df, src_name, feat_cols, target_col = self._load_target_table(variable_spec)
+        if len(feat_cols) < 2:
+            raise RuntimeError("PCA 降維至少需要 2 個數值特徵欄位。")
+
+        sub = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        sub = sub.fillna(sub.median())
+        X = StandardScaler().fit_transform(sub.values)
+        n_comp = max(2, min(n_comp_req, X.shape[1], X.shape[0] - 1))
+        pca = PCA(n_components=n_comp, random_state=42)
+        Z = pca.fit_transform(X)
+        evr = pca.explained_variance_ratio_
+        cum = np.cumsum(evr)
+
+        out_df = df.copy()
+        for i in range(n_comp):
+            out_df[f"PC{i + 1}"] = Z[:, i]
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_pc{n_comp}.csv")
+
+        # Part 1: Scree Plot
+        fig1, ax1 = plt.subplots(figsize=(7.2, 3.6), dpi=220)
+        xs = np.arange(1, n_comp + 1)
+        ax1.bar(xs, evr * 100.0, color="#4f46e5", alpha=0.82, label="Individual Variance (%)")
+        ax1.plot(xs, cum * 100.0, color="#dc2626", marker="o", linewidth=2.0, label="Cumulative Variance (%)")
+        ax1.axhline(80.0, color="#64748b", linestyle="--", linewidth=1.0)
+        ax1.set_xticks(xs)
+        ax1.set_xticklabels([f"PC{i}" for i in xs])
+        ax1.set_ylabel("Explained Variance (%)", fontsize=9.5, fontweight="bold")
+        ax1.set_title(
+            f"PCA Scree Plot ({src_name}, p={len(feat_cols)} → {n_comp})", fontsize=10, fontweight="bold", loc="left"
+        )
+        ax1.legend(frameon=False, fontsize=8.5)
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p1_path = self.fig_dir / "pca_dr_part1_scree.png"
+        self._save_fig(fig1, p1_path)
+
+        # Part 3: 2D PCA Scatter
+        fig3, ax3 = plt.subplots(figsize=(7.2, 4.2), dpi=220)
+        if target_col and target_col in df.columns:
+            groups = df[target_col].astype(str).values
+            uniq = list(dict.fromkeys(groups))[:8]
+            palette = ["#2563eb", "#dc2626", "#059669", "#7c3aed", "#d97706", "#0891b2", "#be185d", "#334155"]
+            for i, g in enumerate(uniq):
+                m = groups == g
+                ax3.scatter(Z[m, 0], Z[m, 1], s=42, alpha=0.82, color=palette[i % len(palette)], label=str(g)[:18])
+            ax3.legend(frameon=False, fontsize=8.2, title=target_col)
+        else:
+            ax3.scatter(Z[:, 0], Z[:, 1], s=42, alpha=0.8, color="#2563eb")
+        ax3.set_xlabel(f"PC1 ({evr[0]*100:.1f}%)", fontsize=9.5, fontweight="bold")
+        ax3.set_ylabel(f"PC2 ({evr[1]*100:.1f}%)", fontsize=9.5, fontweight="bold")
+        ax3.set_title("2D PCA Projection Space", fontsize=10, fontweight="bold", loc="left")
+        ax3.spines["top"].set_visible(False)
+        ax3.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "pca_dr_part3_2d.png"
+        self._save_fig(fig3, p3_path)
+
+        rows = []
+        for i in range(n_comp):
+            top_idx = int(np.argmax(np.abs(pca.components_[i])))
+            rows.append(
+                {
+                    "主成分": f"PC{i + 1}",
+                    "個別解釋變異": f"{evr[i] * 100:.2f}%",
+                    "累積解釋變異": f"{cum[i] * 100:.2f}%",
+                    "最高負荷特徵": f"{feat_cols[top_idx]} ({pca.components_[i, top_idx]:+.3f})",
+                }
+            )
+
+        apa = (
+            f"PCA dimensionality reduction on {len(feat_cols)} standardized features ({src_name}, N = {len(df)}) "
+            f"retained {n_comp} principal components accounting for {cum[-1]*100:.1f}% of total variance "
+            f"(PC1 = {evr[0]*100:.1f}%, PC2 = {evr[1]*100:.1f}%; scores exported to {Path(saved_csv).name})."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"🧭 {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": "PCA 陡坡圖與累積解釋變異",
+                "summary": f"前 {n_comp} 主成分累積解釋 {cum[-1]*100:.1f}% 變異。",
+                "imageUrl": self._img_url(p1_path),
+            },
+            "part2": {
+                "title": "主成分解釋變異與主導特徵表",
+                "columns": ["主成分", "個別解釋變異", "累積解釋變異", "最高負荷特徵"],
+                "rows": rows,
+            },
+            "part3": {"title": "2D 主成分空間投影圖", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.PcaReductionAnalyzer",
+        }
+
+
+class TsneReductionAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "tsne_dr"
+    METHOD_TITLE = "t-SNE 非線性流形降維 (t-SNE Manifold Embedding)"
+    CATEGORY = "dim_reduction"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        p = params or {}
+        df, src_name, feat_cols, target_col = self._load_target_table(variable_spec)
+        if len(feat_cols) < 2 or len(df) < 8:
+            raise RuntimeError("t-SNE 降維至少需要 2 個數值特徵與 8 筆樣本。")
+
+        sub = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        sub = sub.fillna(sub.median())
+        X = StandardScaler().fit_transform(sub.values)
+        perp = float(p.get("perplexity") or min(30.0, max(5.0, (len(X) - 1) / 3.0)))
+        perp = max(2.0, min(perp, len(X) - 2.0))
+        tsne = TSNE(n_components=2, perplexity=perp, random_state=42, init="pca", learning_rate="auto")
+        Z = tsne.fit_transform(X)
+
+        out_df = df.copy()
+        out_df["tSNE_1"] = Z[:, 0]
+        out_df["tSNE_2"] = Z[:, 1]
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_2d.csv")
+
+        fig3, ax3 = plt.subplots(figsize=(7.4, 4.4), dpi=220)
+        if target_col and target_col in df.columns:
+            groups = df[target_col].astype(str).values
+            uniq = list(dict.fromkeys(groups))[:8]
+            palette = ["#2563eb", "#dc2626", "#059669", "#7c3aed", "#d97706", "#0891b2", "#be185d", "#334155"]
+            for i, g in enumerate(uniq):
+                m = groups == g
+                ax3.scatter(Z[m, 0], Z[m, 1], s=44, alpha=0.85, color=palette[i % len(palette)], label=str(g)[:18])
+            ax3.legend(frameon=False, fontsize=8.2, title=target_col)
+        else:
+            ax3.scatter(Z[:, 0], Z[:, 1], s=44, alpha=0.82, color="#7c3aed")
+        ax3.set_xlabel("t-SNE Dimension 1", fontsize=9.5, fontweight="bold")
+        ax3.set_ylabel("t-SNE Dimension 2", fontsize=9.5, fontweight="bold")
+        ax3.set_title(
+            f"t-SNE 2D Manifold ({src_name}, perplexity={perp:.1f})", fontsize=10, fontweight="bold", loc="left"
+        )
+        ax3.spines["top"].set_visible(False)
+        ax3.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "tsne_dr_part3_2d.png"
+        self._save_fig(fig3, p3_path)
+
+        rows = [
+            {"指標": "輸入特徵維度", "數值": f"{len(feat_cols)} 維 → 2 維"},
+            {"指標": "樣本數 N", "數值": str(len(X))},
+            {"指標": "Perplexity", "數值": f"{perp:.1f}"},
+            {"指標": "KL Divergence", "數值": f"{getattr(tsne, 'kl_divergence_', 0.0):.4f}"},
+            {"指標": "輸出嵌入檔案", "數值": Path(saved_csv).name},
+        ]
+        apa = (
+            f"Nonlinear t-SNE embedding (perplexity = {perp:.1f}, KL divergence = {getattr(tsne, 'kl_divergence_', 0.0):.3f}) "
+            f"projected {len(feat_cols)} standardized features from {src_name} (N = {len(X)}) into a 2D manifold "
+            f"(coordinates saved to {Path(saved_csv).name})."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"🌌 {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": "t-SNE 2D 流形嵌入圖",
+                "summary": f"非線性降維（perplexity={perp:.1f}，KL={getattr(tsne, 'kl_divergence_', 0.0):.3f}）。",
+                "imageUrl": self._img_url(p3_path),
+            },
+            "part2": {"title": "t-SNE 嵌入診斷參數表", "columns": ["指標", "數值"], "rows": rows},
+            "part3": {"title": "t-SNE 群聚結構視覺化與報告", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.TsneReductionAnalyzer",
+        }
+
+
+class LdaReductionAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "lda_dr"
+    METHOD_TITLE = "LDA 監督式線性判別降維 (Linear Discriminant Analysis)"
+    CATEGORY = "dim_reduction"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        df, src_name, feat_cols, target_col = self._load_target_table(variable_spec)
+        if not target_col:
+            # Auto-pick a low-cardinality categorical column
+            for c in df.columns:
+                if c not in feat_cols and 2 <= df[c].dropna().nunique() <= 10:
+                    target_col = str(c)
+                    break
+        if not target_col or target_col not in df.columns:
+            raise RuntimeError("LDA 監督式降維需要指定一個目標類別欄位 (Target Y，2–10 類)。")
+        if len(feat_cols) < 2:
+            raise RuntimeError("LDA 降維至少需要 2 個數值特徵欄位。")
+
+        valid = df[feat_cols + [target_col]].dropna(subset=[target_col]).copy()
+        X_df = valid[feat_cols].apply(pd.to_numeric, errors="coerce")
+        X_df = X_df.fillna(X_df.median())
+        y = valid[target_col].astype(str).values
+        n_classes = len(np.unique(y))
+        if n_classes < 2:
+            raise RuntimeError("目標分組欄位至少需要 2 個不同類別才能執行 LDA。")
+
+        n_comp = min(n_classes - 1, len(feat_cols), 3)
+        X_std = StandardScaler().fit_transform(X_df.values)
+        lda = LinearDiscriminantAnalysis(n_components=n_comp)
+        Z = lda.fit_transform(X_std, y)
+        evr = getattr(lda, "explained_variance_ratio_", np.ones(n_comp) / max(n_comp, 1))
+
+        out_df = valid.copy()
+        for i in range(n_comp):
+            out_df[f"LD{i + 1}"] = Z[:, i]
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_ld{n_comp}.csv")
+
+        fig3, ax3 = plt.subplots(figsize=(7.4, 4.2), dpi=220)
+        uniq = list(dict.fromkeys(y))[:8]
+        palette = ["#2563eb", "#dc2626", "#059669", "#7c3aed", "#d97706", "#0891b2", "#be185d", "#334155"]
+        if n_comp >= 2:
+            for i, g in enumerate(uniq):
+                m = y == g
+                ax3.scatter(Z[m, 0], Z[m, 1], s=45, alpha=0.85, color=palette[i % len(palette)], label=str(g)[:18])
+            ax3.set_xlabel(f"LD1 ({evr[0]*100:.1f}%)", fontsize=9.5, fontweight="bold")
+            ax3.set_ylabel(f"LD2 ({evr[1]*100:.1f}%)", fontsize=9.5, fontweight="bold")
+        else:
+            for i, g in enumerate(uniq):
+                m = y == g
+                ax3.hist(Z[m, 0], bins=16, alpha=0.6, color=palette[i % len(palette)], label=str(g)[:18])
+            ax3.set_xlabel("LD1 (100.0%)", fontsize=9.5, fontweight="bold")
+            ax3.set_ylabel("Frequency", fontsize=9.5, fontweight="bold")
+        ax3.set_title(
+            f"Supervised LDA Projection by {target_col} ({src_name})", fontsize=10, fontweight="bold", loc="left"
+        )
+        ax3.legend(frameon=False, fontsize=8.5)
+        ax3.spines["top"].set_visible(False)
+        ax3.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "lda_dr_part3_proj.png"
+        self._save_fig(fig3, p3_path)
+
+        rows = [{"判別軸": f"LD{i + 1}", "類別分離解釋比例": f"{evr[i] * 100:.2f}%"} for i in range(n_comp)]
+        apa = (
+            f"Supervised Linear Discriminant Analysis on {len(feat_cols)} features predicting {target_col} "
+            f"({n_classes} classes, N = {len(valid)}) extracted {n_comp} discriminant axis/axes "
+            f"(LD1 explained {evr[0]*100:.1f}% of between-class variance; saved to {Path(saved_csv).name})."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"🎯 {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": f"LDA 監督式類別分離投影（目標：{target_col}）",
+                "summary": f"萃取 {n_comp} 個判別軸最大化 {n_classes} 類別分離度。",
+                "imageUrl": self._img_url(p3_path),
+            },
+            "part2": {"title": "判別軸解釋比例表", "columns": ["判別軸", "類別分離解釋比例"], "rows": rows},
+            "part3": {"title": "LDA 判別空間與報告", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.LdaReductionAnalyzer",
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# (3) Feature Engineering (Polynomial/Interactions, Selection/VIF, Aggregates)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class PolyInteractionAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "poly_interaction"
+    METHOD_TITLE = "多項式與交互作用特徵構造 (Polynomial & Interactions)"
+    CATEGORY = "feature_eng"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        df, src_name, feat_cols, target_col = self._load_target_table(variable_spec)
+        use_cols = feat_cols[:6]
+        if len(use_cols) < 2:
+            raise RuntimeError("交互作用特徵構造至少需要 2 個數值欄位。")
+
+        sub = df[use_cols].apply(pd.to_numeric, errors="coerce")
+        sub = sub.fillna(sub.median())
+        X_std = StandardScaler().fit_transform(sub.values)
+        poly = PolynomialFeatures(degree=2, include_bias=False)
+        X_poly = poly.fit_transform(X_std)
+        names = list(poly.get_feature_names_out(use_cols))
+        new_mask = [i for i, n in enumerate(names) if n not in use_cols]
+        new_names = [names[i] for i in new_mask]
+        new_df = pd.DataFrame(X_poly[:, new_mask], columns=new_names, index=df.index)
+
+        out_df = pd.concat([df.reset_index(drop=True), new_df.reset_index(drop=True)], axis=1)
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_features.csv")
+
+        # Rank engineered features by variance or correlation with target
+        scores = []
+        if target_col and target_col in df.columns:
+            y_num = pd.to_numeric(df[target_col], errors="coerce")
+            if y_num.isna().all():
+                y_num = pd.Series(pd.factorize(df[target_col].astype(str))[0], index=df.index, dtype=float)
+            for n in new_names:
+                valid = pd.concat([new_df[n], y_num], axis=1).dropna()
+                r = abs(float(stats.pearsonr(valid.iloc[:, 0], valid.iloc[:, 1])[0])) if len(valid) >= 5 else 0.0
+                scores.append((n, r, "Target |r|"))
+        else:
+            for n in new_names:
+                scores.append((n, float(new_df[n].std()), "Feature SD"))
+        scores.sort(key=lambda x: -x[1])
+        top = scores[:10]
+
+        fig3, ax3 = plt.subplots(figsize=(7.6, 3.8), dpi=220)
+        ax3.barh(np.arange(len(top))[::-1], [x[1] for x in top], color="#0891b2", height=0.62)
+        ax3.set_yticks(np.arange(len(top))[::-1])
+        ax3.set_yticklabels([x[0][:26] for x in top], fontsize=8.4)
+        ax3.set_xlabel(top[0][2] if top else "Score", fontsize=9.5, fontweight="bold")
+        ax3.set_title(
+            f"Top Engineered Interaction / Polynomial Features ({len(new_names)} created)",
+            fontsize=10,
+            fontweight="bold",
+            loc="left",
+        )
+        ax3.spines["top"].set_visible(False)
+        ax3.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "poly_part3_top.png"
+        self._save_fig(fig3, p3_path)
+
+        rows = [
+            {"新構造特徵": n, "評估指標": metric, "數值": f"{val:.3f}", "標準差": f"{new_df[n].std():.3f}"}
+            for n, val, metric in top
+        ]
+        apa = (
+            f"Degree-2 polynomial and pairwise interaction feature engineering on {len(use_cols)} predictors ({src_name}) "
+            f"generated {len(new_names)} new features; top candidate was '{top[0][0]}' ({top[0][2]} = {top[0][1]:.3f}). "
+            f"Expanded dataset saved to {Path(saved_csv).name}."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"✖️ {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": "高價值交互作用／多項式特徵排行圖",
+                "summary": f"由 {len(use_cols)} 個原始欄位自動構造 {len(new_names)} 個二次與交互特徵。",
+                "imageUrl": self._img_url(p3_path),
+            },
+            "part2": {
+                "title": "Top-10 新構造特徵摘要表",
+                "columns": ["新構造特徵", "評估指標", "數值", "標準差"],
+                "rows": rows,
+            },
+            "part3": {"title": "特徵構造診斷與輸出報告", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.PolyInteractionAnalyzer",
+        }
+
+
+class FeatureSelectionAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "feature_selection"
+    METHOD_TITLE = "特徵選擇與共線性篩除 (VIF & Mutual Info / RF Top-K)"
+    CATEGORY = "feature_eng"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        p = params or {}
+        top_k = int(p.get("top_k") or 6)
+        df, src_name, feat_cols, target_col = self._load_target_table(variable_spec)
+        if len(feat_cols) < 3:
+            raise RuntimeError("特徵選擇與 VIF 篩除至少需要 3 個數值欄位。")
+
+        sub = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        sub = sub.fillna(sub.median())
+        X = StandardScaler().fit_transform(sub.values)
+
+        # Compute VIF via regularized correlation matrix inverse
+        corr = np.corrcoef(X, rowvar=False)
+        inv_c = np.linalg.pinv(corr + 1e-4 * np.eye(len(feat_cols)))
+        vifs = np.maximum(1.0, np.diag(inv_c))
+
+        # Compute supervised MI + RF importance if target exists, else variance-weighted score
+        mi_scores = np.zeros(len(feat_cols))
+        rf_scores = np.zeros(len(feat_cols))
+        mode_lbl = "Unsupervised Variance / Low-VIF"
+        if target_col and target_col in df.columns:
+            y_raw = df[target_col]
+            valid_mask = y_raw.notna().values
+            Xv = X[valid_mask]
+            yv = y_raw.loc[valid_mask]
+            is_cls = (not pd.api.types.is_numeric_dtype(yv)) or (yv.nunique() <= 8)
+            if is_cls:
+                y_enc = pd.factorize(yv.astype(str))[0]
+                mi_scores = mutual_info_classif(Xv, y_enc, random_state=42)
+                rf = RandomForestClassifier(n_estimators=80, max_depth=5, random_state=42).fit(Xv, y_enc)
+                rf_scores = rf.feature_importances_
+                mode_lbl = f"Supervised Classification ({target_col})"
+            else:
+                y_num = pd.to_numeric(yv, errors="coerce").fillna(0.0).values
+                mi_scores = mutual_info_regression(Xv, y_num, random_state=42)
+                rf = RandomForestRegressor(n_estimators=80, max_depth=5, random_state=42).fit(Xv, y_num)
+                rf_scores = rf.feature_importances_
+                mode_lbl = f"Supervised Regression ({target_col})"
+        else:
+            rf_scores = np.var(sub.values, axis=0)
+            rf_scores = rf_scores / max(float(np.sum(rf_scores)), 1e-8)
+
+        combined = 0.5 * (mi_scores / max(float(np.max(mi_scores)), 1e-8)) + 0.5 * (
+            rf_scores / max(float(np.max(rf_scores)), 1e-8)
+        )
+        order = np.argsort(combined)[::-1]
+        selected = [feat_cols[i] for i in order if vifs[i] < 10.0][: max(2, min(top_k, len(feat_cols)))]
+        keep_cols = list(dict.fromkeys(([target_col] if target_col else []) + selected))
+        saved_csv = self._save_processed_csv(df[keep_cols], f"{self.METHOD_KEY}_top{len(selected)}.csv")
+
+        fig3, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.4, 4.0), dpi=220)
+        y_pos = np.arange(len(order))
+        ax1.barh(
+            y_pos[::-1],
+            [combined[i] for i in order],
+            color=["#059669" if feat_cols[i] in selected else "#94a3b8" for i in order],
+            height=0.62,
+        )
+        ax1.set_yticks(y_pos[::-1])
+        ax1.set_yticklabels([feat_cols[i][:18] for i in order], fontsize=8.4)
+        ax1.set_xlabel("Combined Importance (MI + RF)", fontsize=9.2, fontweight="bold")
+        ax1.set_title("A. Feature Importance Ranking", fontsize=9.8, fontweight="bold", loc="left")
+
+        ax2.barh(
+            y_pos[::-1],
+            [min(vifs[i], 20.0) for i in order],
+            color=["#dc2626" if vifs[i] >= 10 else ("#f59e0b" if vifs[i] >= 5 else "#2563eb") for i in order],
+            height=0.62,
+        )
+        ax2.axvline(5.0, color="#f59e0b", linestyle="--", linewidth=1.0)
+        ax2.axvline(10.0, color="#dc2626", linestyle="--", linewidth=1.0)
+        ax2.set_yticks(y_pos[::-1])
+        ax2.set_yticklabels(["" for _ in order])
+        ax2.set_xlabel("VIF (capped at 20)", fontsize=9.2, fontweight="bold")
+        ax2.set_title("B. Collinearity Audit (VIF)", fontsize=9.8, fontweight="bold", loc="left")
+        for ax in (ax1, ax2):
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "featsel_part3_rank.png"
+        self._save_fig(fig3, p3_path)
+
+        rows = [
+            {
+                "特徵名稱": feat_cols[i],
+                "綜合重要度": f"{combined[i]:.3f}",
+                "Mutual Info": f"{mi_scores[i]:.3f}",
+                "RF 重要度": f"{rf_scores[i]:.3f}",
+                "VIF": f"{vifs[i]:.2f}",
+                "保留建議": "✅ 入選" if feat_cols[i] in selected else ("🚫 高共線" if vifs[i] >= 10 else "⚪ 備選"),
+            }
+            for i in order
+        ]
+        apa = (
+            f"Feature selection ({mode_lbl}) combined Mutual Information, Random Forest importance, and VIF collinearity screening "
+            f"(VIF < 10) across {len(feat_cols)} candidates, retaining {len(selected)} predictors "
+            f"({', '.join(selected[:5])}{'...' if len(selected) > 5 else ''}; saved to {Path(saved_csv).name})."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"🎯 {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": "特徵重要度與 VIF 共線性對照圖",
+                "summary": f"從 {len(feat_cols)} 欄篩選出 {len(selected)} 個高解釋力且低共線特徵。",
+                "imageUrl": self._img_url(p3_path),
+            },
+            "part2": {
+                "title": "特徵重要度與 VIF 篩選表",
+                "columns": ["特徵名稱", "綜合重要度", "Mutual Info", "RF 重要度", "VIF", "保留建議"],
+                "rows": rows,
+            },
+            "part3": {"title": "特徵選擇總結與精簡資料表", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.FeatureSelectionAnalyzer",
+        }
+
+
+class AggregateRatioAnalyzer(BasePreprocessAnalyzer):
+    METHOD_KEY = "aggregate_ratio"
+    METHOD_TITLE = "心理構念聚合與比率特徵 (Composite & Ratio Features)"
+    CATEGORY = "feature_eng"
+
+    def run(
+        self,
+        run_mode: str = "full",
+        variable_spec: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        df, src_name, feat_cols, _ = self._load_target_table(variable_spec)
+        if len(feat_cols) < 2:
+            raise RuntimeError("聚合與比率特徵至少需要 2 個數值欄位。")
+
+        sub = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        sub = sub.fillna(sub.median())
+        z_df = (sub - sub.mean()) / sub.std(ddof=0).replace(0, 1.0)
+
+        out_df = df.copy()
+        out_df["fe_composite_z_mean"] = z_df.mean(axis=1)
+        out_df["fe_composite_z_sum"] = z_df.sum(axis=1)
+        out_df["fe_within_person_sd"] = z_df.std(axis=1, ddof=0)
+        out_df["fe_max_minus_min"] = z_df.max(axis=1) - z_df.min(axis=1)
+        # First-to-second feature safe ratio
+        c0, c1 = feat_cols[0], feat_cols[1]
+        denom = np.where(np.abs(sub[c1].values) < 1e-6, np.nan, sub[c1].values)
+        ratio_col = f"fe_ratio_{c0[:10]}_to_{c1[:10]}"
+        out_df[ratio_col] = pd.Series(sub[c0].values / denom).fillna(0.0).clip(-10, 10).values
+
+        new_cols = ["fe_composite_z_mean", "fe_composite_z_sum", "fe_within_person_sd", "fe_max_minus_min", ratio_col]
+        saved_csv = self._save_processed_csv(out_df, f"{self.METHOD_KEY}_composite.csv")
+
+        fig3, axes = plt.subplots(1, 3, figsize=(10.2, 3.3), dpi=220)
+        for ax, col, color in zip(axes, new_cols[:3], ["#2563eb", "#0f766e", "#7c3aed"]):
+            ax.hist(out_df[col].dropna().values, bins=18, color=color, alpha=0.82, edgecolor="#fff")
+            ax.set_title(col, fontsize=8.8, fontweight="bold")
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+        plt.tight_layout()
+        p3_path = self.fig_dir / "aggregate_part3_dist.png"
+        self._save_fig(fig3, p3_path)
+
+        rows = [
+            {
+                "新構造聚合特徵": c,
+                "均值": f"{out_df[c].mean():+.3f}",
+                "標準差": f"{out_df[c].std():.3f}",
+                "最小值": f"{out_df[c].min():+.3f}",
+                "最大值": f"{out_df[c].max():+.3f}",
+            }
+            for c in new_cols
+        ]
+        apa = (
+            f"Construct-level feature engineering on {len(feat_cols)} standardized variables ({src_name}, N = {len(df)}) "
+            f"synthesized 5 aggregate/ratio indicators (composite Z-mean, Z-sum, within-person SD, range, and {ratio_col}; "
+            f"saved to {Path(saved_csv).name})."
+        )
+        return {
+            "ok": True,
+            "methodKey": self.METHOD_KEY,
+            "category": self.CATEGORY,
+            "title": f"🧬 {self.METHOD_TITLE}（{src_name}）",
+            "savedCsvPath": saved_csv,
+            "part1": {
+                "title": "聚合構念與個體內變異特徵分佈圖",
+                "summary": f"已基於 {len(feat_cols)} 欄建立 5 個構念聚合與比率特徵。",
+                "imageUrl": self._img_url(p3_path),
+            },
+            "part2": {
+                "title": "新構造聚合／比率特徵描述統計表",
+                "columns": ["新構造聚合特徵", "均值", "標準差", "最小值", "最大值"],
+                "rows": rows,
+            },
+            "part3": {"title": "聚合特徵分佈與輸出報告", "imageUrl": self._img_url(p3_path), "apaSentence": apa},
+            "librarySource": "psychai.data.data_preparation.preprocess_analyzers.AggregateRatioAnalyzer",
+        }
+
+
+PSYCHAI_PREPROCESS_REGISTRY = {
+    "missing_impute": MissingImputeAnalyzer,
+    "outlier_winsorize": OutlierWinsorizeAnalyzer,
+    "scaling_transform": ScalingTransformAnalyzer,
+    "encode_balance": EncodeBalanceAnalyzer,
+    "pca_dr": PcaReductionAnalyzer,
+    "tsne_dr": TsneReductionAnalyzer,
+    "lda_dr": LdaReductionAnalyzer,
+    "poly_interaction": PolyInteractionAnalyzer,
+    "feature_selection": FeatureSelectionAnalyzer,
+    "aggregate_ratio": AggregateRatioAnalyzer,
+}
+
+
+def get_psychai_preprocess_analyzer(
+    method_key: str,
+    project_id: str,
+    data_roots: List[Path],
+    output_dir: Path,
+) -> BasePreprocessAnalyzer:
+    cls = PSYCHAI_PREPROCESS_REGISTRY.get(method_key)
+    if cls is None:
+        raise ValueError(f"Unsupported preprocessing method: {method_key}")
+    return cls(project_id=project_id, data_roots=data_roots, output_dir=output_dir)

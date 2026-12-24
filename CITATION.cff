@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+type: software
+message: "If you use psychai in your research, software, or publications, please cite it using the metadata from this file."
+title: "psychai: An Open-Source Python Data Science Toolkit for Psychology & Multimodal Behavioral Science"
+abstract: >-
+  psychai is a standalone, reusable, strict object-oriented Python library
+  designed for psychology, affective computing, and computational social science
+  research. It provides a three-layer architecture covering read-only data
+  loading and nine-modality behavioral feature extraction, multimodal fusion,
+  classical and resampling statistics, psychometrics, machine learning and
+  reinforcement learning with leakage guardrails, modality-routed LLM/MLLM
+  analysis, scientific falsification checks, and publication-grade visualization.
+authors:
+  - family-names: "Liu"
+    given-names: "Ivan"
+    orcid: "https://orcid.org/0000-0001-8171-9356"
+version: "0.2.0"
+date-released: "2026-12-24"
+license: "AGPL-3.0"
+repository-code: "https://github.com/8n98324n/psychai"
+url: "https://github.com/8n98324n/psychai"
+keywords:
+  - psychology
+  - behavioral-science
+  - affective-computing
+  - multimodal-analysis
+  - psychometrics
+  - machine-learning
+  - large-language-models
+  - reproducible-research
