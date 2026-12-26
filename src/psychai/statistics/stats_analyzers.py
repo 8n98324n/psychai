@@ -488,7 +488,232 @@ class AnovaLmmAnalyzer(BaseStatsAnalyzer):
         p1_path = self.fig_dir / "anova_part1_dist.png"
         self._save_fig(fig1, p1_path)
 
-        # Part 2: One-way ANOVA + Effect Size
+        # Detect / construct a 2×2 Factorial ANOVA design (Factor A × Factor B) whenever possible
+        fac_a_col = gcol
+        fac_b_col: Optional[str] = None
+        df_full, _, _ = self._load_specified_df(variable_spec)
+        df_work = df_full.copy() if (df_full is not None and gcol in df_full.columns and dcol in df_full.columns) else df.copy()
+        # 1) Look for a second categorical column (2–3 levels) distinct from fac_a_col
+        for cand in df_work.columns:
+            cs = str(cand)
+            if cs in (fac_a_col, dcol) or cs.lower() in {"pid", "participant_id", "subject_id", "id", "filename"}:
+                continue
+            nunq = df_work[cand].dropna().nunique()
+            if (not pd.api.types.is_numeric_dtype(df_work[cand]) or nunq <= 3) and 2 <= nunq <= 3:
+                fac_b_col = cs
+                break
+        # 2) If no second categorical column exists, auto-create Factor B via median split on a secondary numeric predictor
+        if fac_b_col is None:
+            for cand in df_work.columns:
+                cs = str(cand)
+                if cs in (fac_a_col, dcol) or cs.lower() in {"pid", "participant_id", "subject_id", "id"}:
+                    continue
+                if pd.api.types.is_numeric_dtype(df_work[cand]) and df_work[cand].dropna().nunique() >= 4:
+                    med_b = float(df_work[cand].median())
+                    fac_b_col = f"{cs}_Level"
+                    df_work[fac_b_col] = np.where(df_work[cand].astype(float) > med_b, "High", "Low")
+                    break
+
+        # Restrict Factor A & Factor B to top-2 levels for crisp 2×2 Factorial ANOVA when >= 2 levels exist
+        use_2x2 = False
+        if fac_b_col is not None and fac_b_col in df_work.columns:
+            top2_a = df_work[fac_a_col].dropna().astype(str).value_counts().index[:2].tolist()
+            top2_b = df_work[fac_b_col].dropna().astype(str).value_counts().index[:2].tolist()
+            sub_2x2 = df_work[
+                df_work[fac_a_col].astype(str).isin(top2_a) & df_work[fac_b_col].astype(str).isin(top2_b)
+            ].copy()
+            sub_2x2["_A"] = sub_2x2[fac_a_col].astype(str)
+            sub_2x2["_B"] = sub_2x2[fac_b_col].astype(str)
+            sub_2x2["_Y"] = pd.to_numeric(sub_2x2[dcol], errors="coerce")
+            sub_2x2 = sub_2x2.dropna(subset=["_Y"])
+            cell_counts = sub_2x2.groupby(["_A", "_B"]).size()
+            if len(top2_a) == 2 and len(top2_b) == 2 and len(cell_counts) == 4 and int(cell_counts.min()) >= 2:
+                use_2x2 = True
+
+        if use_2x2:
+            import statsmodels.api as sm
+            import statsmodels.formula.api as smf
+
+            ols_2x2 = smf.ols("_Y ~ C(_A) * C(_B)", data=sub_2x2).fit()
+            anova_tbl = sm.stats.anova_lm(ols_2x2, typ=2)
+            ss_res = float(anova_tbl.loc["Residual", "sum_sq"])
+            df_res = int(anova_tbl.loc["Residual", "df"])
+
+            def _row_stats(term: str) -> Tuple[float, int, float, float]:
+                ss_t_v = float(anova_tbl.loc[term, "sum_sq"])
+                df_t_v = int(anova_tbl.loc[term, "df"])
+                f_v = float(anova_tbl.loc[term, "F"])
+                p_v = float(anova_tbl.loc[term, "PR(>F)"])
+                etap2 = ss_t_v / max(ss_t_v + ss_res, 1e-12)
+                return f_v, df_t_v, p_v, etap2
+
+            fa_f, fa_df, fa_p, fa_ep2 = _row_stats("C(_A)")
+            fb_f, fb_df, fb_p, fb_ep2 = _row_stats("C(_B)")
+            ab_f, ab_df, ab_p, ab_ep2 = _row_stats("C(_A):C(_B)")
+
+            table_rows = [
+                {
+                    "項目": f"2×2 主效果 A ({fac_a_col})",
+                    "統計量": f"F({fa_df}, {df_res}) = {fa_f:.3f}",
+                    "p 值": f"{fa_p:.4f}",
+                    "效果量 / CI": f"ηp² = {fa_ep2:.3f}",
+                },
+                {
+                    "項目": f"2×2 主效果 B ({fac_b_col})",
+                    "統計量": f"F({fb_df}, {df_res}) = {fb_f:.3f}",
+                    "p 值": f"{fb_p:.4f}",
+                    "效果量 / CI": f"ηp² = {fb_ep2:.3f}",
+                },
+                {
+                    "項目": f"2×2 交互作用 ({fac_a_col} × {fac_b_col})",
+                    "統計量": f"F({ab_df}, {df_res}) = {ab_f:.3f}",
+                    "p 值": f"{ab_p:.4f}",
+                    "效果量 / CI": f"ηp² = {ab_ep2:.3f}",
+                },
+            ]
+            cell_order: List[Tuple[str, str, np.ndarray]] = []
+            for a_lvl in top2_a:
+                for b_lvl in top2_b:
+                    arr = sub_2x2[(sub_2x2["_A"] == a_lvl) & (sub_2x2["_B"] == b_lvl)]["_Y"].values.astype(float)
+                    cell_order.append((a_lvl, b_lvl, arr))
+                    se = float(np.std(arr, ddof=1) / math.sqrt(len(arr))) if len(arr) > 1 else 0.0
+                    m_v = float(np.mean(arr))
+                    table_rows.append(
+                        {
+                            "項目": f"細格：{a_lvl} × {b_lvl} (n={len(arr)})",
+                            "統計量": f"M = {m_v:.3f}, SD = {float(np.std(arr, ddof=1)):.3f}",
+                            "p 值": "-",
+                            "效果量 / CI": f"95% CI [{m_v - 1.96 * se:.3f}, {m_v + 1.96 * se:.3f}]",
+                        }
+                    )
+
+            self._run_attached_robustness(
+                table_rows,
+                ("項目", "統計量", "p 值", "效果量 / CI"),
+                robustness_options,
+                run_mode=run_mode,
+                y_vals=sub_2x2["_Y"].values,
+                group_vals=(sub_2x2["_A"] + "×" + sub_2x2["_B"]).values,
+                raw_pvals=[fa_p, fb_p, ab_p],
+            )
+
+            # Part 3: Enhanced 2-Panel 2×2 Factorial Visualization (A: Interaction Profile + Raw Points; B: Cell Box+Strip)
+            rng_p = np.random.default_rng(42)
+            fig3, (ax_int, ax_cell) = plt.subplots(1, 2, figsize=(11.6, 4.4), dpi=240)
+            b_colors = ["#2563eb", "#dc2626"]
+            b_markers = ["o", "s"]
+            x_a = np.arange(2)
+            for bi, b_lvl in enumerate(top2_b):
+                means_b, cis_b = [], []
+                for ai, a_lvl in enumerate(top2_a):
+                    arr = sub_2x2[(sub_2x2["_A"] == a_lvl) & (sub_2x2["_B"] == b_lvl)]["_Y"].values.astype(float)
+                    m_v = float(np.mean(arr))
+                    ci_v = 1.96 * float(np.std(arr, ddof=1) / math.sqrt(len(arr))) if len(arr) > 1 else 0.0
+                    means_b.append(m_v)
+                    cis_b.append(ci_v)
+                    jit = rng_p.uniform(-0.08, 0.08, size=len(arr)) + (bi - 0.5) * 0.14
+                    ax_int.scatter(ai + jit, arr, color=b_colors[bi], alpha=0.25, s=20, edgecolors="none", zorder=2)
+                offset = (bi - 0.5) * 0.14
+                ax_int.errorbar(
+                    x_a + offset,
+                    means_b,
+                    yerr=cis_b,
+                    color=b_colors[bi],
+                    marker=b_markers[bi],
+                    markersize=8,
+                    linewidth=2.4,
+                    capsize=5,
+                    label=f"{fac_b_col}: {b_lvl}",
+                    zorder=4,
+                )
+                for ai, (mv, civ) in enumerate(zip(means_b, cis_b)):
+                    ax_int.text(
+                        ai + offset,
+                        mv + civ + 0.03 * max(float(sub_2x2["_Y"].std()), 0.5),
+                        f"{mv:.2f}",
+                        ha="center",
+                        va="bottom",
+                        fontsize=8.6,
+                        fontweight="bold",
+                        color=b_colors[bi],
+                    )
+            ax_int.set_xticks(x_a)
+            ax_int.set_xticklabels([f"{fac_a_col}\n{lvl}" for lvl in top2_a], fontsize=9.2, fontweight="bold")
+            ax_int.set_ylabel(f"{dcol} (Mean ± 95% CI)", fontsize=9.8, fontweight="bold")
+            int_sig = "*" if ab_p < 0.05 else "n.s."
+            ax_int.set_title(
+                f"A. 2×2 Interaction ({fac_a_col} × {fac_b_col})\nF({ab_df},{df_res})={ab_f:.2f}, p={ab_p:.4f} ({int_sig}), ηp²={ab_ep2:.3f}",
+                fontsize=9.6,
+                fontweight="bold",
+                loc="left",
+            )
+            ax_int.legend(frameon=False, fontsize=8.4, loc="best")
+            ax_int.spines["top"].set_visible(False)
+            ax_int.spines["right"].set_visible(False)
+
+            cell_labels = [f"{a[:9]}\n× {b[:9]}" for a, b, _ in cell_order]
+            cell_arrays = [arr for _, _, arr in cell_order]
+            cell_cols = ["#93c5fd", "#fca5a5", "#3b82f6", "#ef4444"]
+            bp = ax_cell.boxplot(
+                cell_arrays,
+                widths=0.48,
+                patch_artist=True,
+                showfliers=False,
+                medianprops=dict(color="#0f172a", linewidth=1.8),
+            )
+            for patch, cc in zip(bp["boxes"], cell_cols):
+                patch.set_facecolor(cc)
+                patch.set_alpha(0.45)
+                patch.set_edgecolor("#0f172a")
+            for ci_idx, (arr, cc) in enumerate(zip(cell_arrays, cell_cols), start=1):
+                jit = rng_p.uniform(-0.14, 0.14, size=len(arr))
+                ax_cell.scatter(ci_idx + jit, arr, color=cc, alpha=0.72, s=22, edgecolors="#1e293b", linewidths=0.35, zorder=3)
+                ax_cell.scatter([ci_idx], [float(np.mean(arr))], color="#0f172a", marker="D", s=36, zorder=5)
+            ax_cell.set_xticks(range(1, 5))
+            ax_cell.set_xticklabels(cell_labels, fontsize=8.4, fontweight="bold")
+            ax_cell.set_ylabel(dcol, fontsize=9.8, fontweight="bold")
+            ax_cell.set_title(
+                f"B. 2×2 Cell Distributions (N={len(sub_2x2)})\nMain A p={fa_p:.3f} | Main B p={fb_p:.3f}",
+                fontsize=9.6,
+                fontweight="bold",
+                loc="left",
+            )
+            ax_cell.spines["top"].set_visible(False)
+            ax_cell.spines["right"].set_visible(False)
+            plt.tight_layout()
+            p3_path = self.fig_dir / "anova_part3_means.png"
+            self._save_fig(fig3, p3_path)
+
+            apa = (
+                f"A 2 × 2 factorial ANOVA ({fac_a_col} × {fac_b_col}) on {dcol} (N = {len(sub_2x2)}) revealed "
+                f"a {'significant' if fa_p < 0.05 else 'non-significant'} main effect of {fac_a_col}, F({fa_df}, {df_res}) = {fa_f:.2f}, p = {fa_p:.4f}, ηp² = {fa_ep2:.3f}, "
+                f"a {'significant' if fb_p < 0.05 else 'non-significant'} main effect of {fac_b_col}, F({fb_df}, {df_res}) = {fb_f:.2f}, p = {fb_p:.4f}, ηp² = {fb_ep2:.3f}, "
+                f"and a {'significant' if ab_p < 0.05 else 'non-significant'} interaction, F({ab_df}, {df_res}) = {ab_f:.2f}, p = {ab_p:.4f}, ηp² = {ab_ep2:.3f}."
+            )
+            return {
+                "ok": True,
+                "methodKey": self.METHOD_KEY,
+                "title": f"📊 2×2 因子變異數分析 (2×2 Factorial ANOVA · {src_name})",
+                "part1": {
+                    "title": "資料分佈與前提假設檢核（Shapiro-Wilk / Levene）",
+                    "summary": f"變異數齊性 Levene F={lev_stat:.3f}, p={lev_p:.3f} ｜ 2×2 因子：{fac_a_col} × {fac_b_col}",
+                    "imageUrl": self._img_url(p1_path),
+                },
+                "part2": {
+                    "title": "2×2 ANOVA 主效果、交互作用與四細格描述統計表",
+                    "columns": ["項目", "統計量", "p 值", "效果量 / CI"],
+                    "rows": table_rows,
+                },
+                "part3": {
+                    "title": "2×2 交互作用折線圖與四細格分佈對照圖",
+                    "imageUrl": self._img_url(p3_path),
+                    "apaSentence": apa,
+                },
+                "usedVariables": {"tableName": src_name, "groupCol": f"{fac_a_col} × {fac_b_col}", "dv": dcol},
+                "librarySource": "psychai.statistics.stats_analyzers.AnovaLmmAnalyzer",
+            }
+
+        # Fallback: One-way ANOVA + Effect Size
         f_stat, p_val = stats.f_oneway(*g_vals)
         grand_mean = float(df[dcol].astype(float).mean())
         ss_b = sum(len(a) * (float(np.mean(a)) - grand_mean) ** 2 for a in g_vals)
@@ -680,53 +905,92 @@ class HierarchicalRegressionAnalyzer(BaseStatsAnalyzer):
                     }
                 )
 
-        # Part 3: 2-Panel Hierarchical Figure (Panel A: Block R² & ΔR² Progression; Panel B: Final-Model β Forest Plot)
-        fig3, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.3), dpi=240)
+        # Part 3: Enhanced 2-Panel Hierarchical Regression Figure
+        # Panel A: Stacked Cumulative R² / ΔR² Waterfall + Adjusted R² + ΔF/p Callouts
+        # Panel B: Clean Standardized β Forest Plot with 95% CI and right-aligned annotations
+        fig3, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.6), dpi=240, gridspec_kw={"width_ratios": [1.05, 1.15]})
         xs = np.arange(len(r2_list))
-        ax1.bar(
-            xs, r2_list, color=["#93c5fd", "#3b82f6", "#1e3a8a"][: len(r2_list)], width=0.52, edgecolor="#0f172a"
-        )
-        ax1.plot(xs, r2_list, color="#E64B35", marker="o", linewidth=2.0)
-        for i, (r2_v, dr2_v) in enumerate(zip(r2_list, dr2_list)):
-            lbl = f"R²={r2_v:.3f}\n(+{dr2_v:.3f})" if i > 0 else f"R²={r2_v:.3f}"
-            ax1.text(i, r2_v + 0.02, lbl, ha="center", va="bottom", fontsize=9, fontweight="bold")
+        step_colors = ["#93c5fd", "#3b82f6", "#1d4ed8", "#312e81"]
+        adj_r2_list = []
+        p_chg_list = []
+        # Reconstruct adj_r2 and p_change per block for rich annotations
+        prev_r2_a, prev_df_a = 0.0, len(sub) - 1
+        for _, cols_in in blocks:
+            m_tmp = sm.OLS(sub_z[y_col], sm.add_constant(sub_z[cols_in])).fit()
+            r2_t = float(m_tmp.rsquared)
+            dr2_t = r2_t - prev_r2_a
+            dfd = max(1, int(prev_df_a - m_tmp.df_resid))
+            df_fv = (dr2_t / dfd) / max((1.0 - r2_t) / max(m_tmp.df_resid, 1), 1e-9)
+            p_chg_list.append(float(1.0 - stats.f.cdf(df_fv, dfd, max(m_tmp.df_resid, 1))))
+            adj_r2_list.append(max(0.0, float(m_tmp.rsquared_adj)))
+            prev_r2_a, prev_df_a = r2_t, m_tmp.df_resid
+
+        # Stacked waterfall bars: base (previous R²) + incremental ΔR² highlight
+        for i in range(len(r2_list)):
+            base_h = r2_list[i - 1] if i > 0 else 0.0
+            inc_h = max(0.0, r2_list[i] - base_h)
+            if base_h > 0:
+                ax1.bar(i, base_h, color="#cbd5e1", width=0.52, edgecolor="#334155", linewidth=0.7, label="Prior Block R²" if i == 1 else None)
+            ax1.bar(
+                i,
+                inc_h,
+                bottom=base_h,
+                color=step_colors[i % len(step_colors)],
+                width=0.52,
+                edgecolor="#0f172a",
+                linewidth=0.9,
+                label=f"Block {i + 1} ΔR²",
+            )
+            star = "***" if p_chg_list[i] < 0.001 else ("**" if p_chg_list[i] < 0.01 else ("*" if p_chg_list[i] < 0.05 else "n.s."))
+            lbl = f"R²={r2_list[i]:.3f}\nΔR²=+{dr2_list[i]:.3f} ({star})" if i > 0 else f"R²={r2_list[i]:.3f}\n({star})"
+            ax1.text(i, r2_list[i] + 0.025, lbl, ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#0f172a")
+        ax1.plot(xs, adj_r2_list, color="#dc2626", marker="D", markersize=6, linewidth=1.8, linestyle="--", label="Adjusted R²")
         ax1.set_xticks(xs)
-        ax1.set_xticklabels([f"Block {i + 1}" for i in range(len(r2_list))], fontsize=10, fontweight="bold")
-        ax1.set_ylim(0, min(1.15, max(r2_list) + 0.22))
-        ax1.set_ylabel("Explained Variance (R²)", fontsize=10, fontweight="bold")
-        ax1.set_title(f"A. Hierarchical Blocks ΔR² → {y_col}", fontsize=10.5, fontweight="bold", loc="left")
+        ax1.set_xticklabels([f"Block {i + 1}\n(k={len(blocks[i][1])})" for i in range(len(r2_list))], fontsize=8.8, fontweight="bold")
+        ax1.set_ylim(0, min(1.18, max(r2_list) + 0.26))
+        ax1.set_ylabel("Explained Variance (R²)", fontsize=9.8, fontweight="bold")
+        ax1.set_title(f"A. Hierarchical ΔR² Waterfall → {y_col}", fontsize=10.2, fontweight="bold", loc="left")
+        ax1.legend(frameon=False, fontsize=7.8, loc="upper left")
         ax1.spines["top"].set_visible(False)
         ax1.spines["right"].set_visible(False)
 
         y_pos = np.arange(len(beta_names))
-        ax2.axvline(0, color="#64748b", linestyle="--", linewidth=1.0)
-        cols_c = ["#E64B35" if p < 0.05 else "#3C5488" for p in beta_ps]
-        ax2.errorbar(
-            beta_vals,
-            y_pos,
-            xerr=beta_errs,
-            fmt="o",
-            color="#1e293b",
-            ecolor="#64748b",
-            elinewidth=1.6,
-            capsize=4,
-            markersize=7,
-        )
-        for yp, bv, cc, pv in zip(y_pos, beta_vals, cols_c, beta_ps):
-            ax2.scatter([bv], [yp], color=cc, s=65, zorder=4)
+        ax2.axvspan(-0.05, 0.05, color="#f1f5f9", alpha=0.8, zorder=0)
+        ax2.axvline(0, color="#475569", linestyle="--", linewidth=1.1, zorder=1)
+        cols_c = ["#dc2626" if p < 0.05 else "#3C5488" for p in beta_ps]
+        x_lo = min([b - e for b, e in zip(beta_vals, beta_errs)] + [-0.3])
+        x_hi = max([b + e for b, e in zip(beta_vals, beta_errs)] + [0.3])
+        x_span = max(x_hi - x_lo, 0.6)
+        for yp, bv, ev, cc, pv in zip(y_pos, beta_vals, beta_errs, cols_c, beta_ps):
+            ax2.errorbar(
+                [bv],
+                [yp],
+                xerr=[[ev], [ev]],
+                fmt="o",
+                color=cc,
+                ecolor=cc,
+                elinewidth=2.0,
+                capsize=4,
+                markersize=7.5,
+                zorder=4,
+            )
+            star = "***" if pv < 0.001 else ("**" if pv < 0.01 else ("*" if pv < 0.05 else ""))
             ax2.text(
-                bv,
-                yp + 0.16,
-                f"β={bv:+.2f}{'*' if pv < 0.05 else ''}",
-                ha="center",
-                fontsize=8.5,
-                fontweight="bold",
+                x_hi + 0.05 * x_span,
+                yp,
+                f"β={bv:+.2f}{star} (p={pv:.3f})",
+                va="center",
+                ha="left",
+                fontsize=8.4,
+                fontweight="bold" if pv < 0.05 else "normal",
                 color=cc,
             )
+        ax2.set_xlim(x_lo - 0.08 * x_span, x_hi + 0.58 * x_span)
         ax2.set_yticks(y_pos)
-        ax2.set_yticklabels(beta_names, fontsize=9.5, fontweight="bold")
-        ax2.set_xlabel("Standardized β (95% CI)", fontsize=10, fontweight="bold")
-        ax2.set_title("B. Final-Model Standardized Coefficients", fontsize=10.5, fontweight="bold", loc="left")
+        ax2.set_yticklabels([bn[:18] for bn in beta_names], fontsize=9.2, fontweight="bold")
+        ax2.invert_yaxis()
+        ax2.set_xlabel("Standardized β (95% CI)", fontsize=9.8, fontweight="bold")
+        ax2.set_title("B. Full-Model Standardized β Forest Plot", fontsize=10.2, fontweight="bold", loc="left")
         ax2.spines["top"].set_visible(False)
         ax2.spines["right"].set_visible(False)
         plt.tight_layout()
@@ -1739,11 +2003,12 @@ PSYCHAI_STATS_REGISTRY = {
     "mediation": MediationAnalyzer,
     "corr_partial": CorrelationPartialAnalyzer,
     "nonparam_group": NonparametricGroupAnalyzer,
+    # Legacy standalone robustness aliases (preferred usage: pass robustness_options to primary analyzers above)
     "bootstrap_10k": BootstrapCiAnalyzer,
     "permutation": PermutationTestAnalyzer,
     "holm_fdr": MultipleCorrectionAnalyzer,
-    "irr_alpha": InterRaterReliabilityAnalyzer,
 }
+# Note: InterRaterReliabilityAnalyzer ("irr_alpha") has been relocated to psychai.psychometrics.PSYCHAI_PSYCH_REGISTRY.
 
 
 def get_psychai_stats_analyzer(
@@ -1753,8 +2018,10 @@ def get_psychai_stats_analyzer(
     output_dir: Path,
 ) -> BaseStatsAnalyzer:
     cls = PSYCHAI_STATS_REGISTRY.get(method_key)
+    if cls is None and method_key == "irr_alpha":
+        cls = InterRaterReliabilityAnalyzer
     if cls is None:
-        raise ValueError(f"不支援的傳統統計項目：{method_key}")
+        raise ValueError(f"不支援的統計方法項目：{method_key}")
     return cls(project_id=project_id, data_roots=data_roots, output_dir=output_dir)
 
 

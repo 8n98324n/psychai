@@ -1906,7 +1906,14 @@ class PcaReduceAnalyzer(BaseMlAnalyzer):
 
         X2 = pca_full.transform(X)[:, :2]
         fig3, ax3 = plt.subplots(figsize=(7.4, 4.4), dpi=240)
-        ax3.scatter(X2[:, 0], X2[:, 1], color="#3C5488", alpha=0.65, s=42)
+        from psychai.data.data_preparation.preprocess_analyzers import BasePreprocessAnalyzer
+        tgt_c = (ml_spec or {}).get("targetCol") if isinstance(ml_spec, dict) else None
+        grp_labels, grp_title = BasePreprocessAnalyzer._resolve_plot_groups(df, X2, tgt_c, feat_cols)
+        palette = ["#2563eb", "#dc2626", "#059669", "#7c3aed", "#d97706", "#0891b2", "#be185d", "#334155"]
+        for gi, g in enumerate(list(dict.fromkeys(grp_labels))[:8]):
+            mask = grp_labels == g
+            ax3.scatter(X2[mask, 0], X2[mask, 1], color=palette[gi % len(palette)], alpha=0.78, s=44, label=str(g)[:18])
+        ax3.legend(frameon=False, fontsize=8.2, title=grp_title)
         scale = max(np.max(np.abs(X2)), 1.0) * 0.75
         for i, cname in enumerate(feat_cols[:8]):
             vx, vy = pca_full.components_[0, i] * scale, pca_full.components_[1, i] * scale

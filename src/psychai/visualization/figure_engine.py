@@ -25,6 +25,22 @@ from matplotlib.patches import Rectangle
 import numpy as np
 
 
+def _to_plotly_html(text: str) -> str:
+    """Convert Matplotlib math/superscripts ($R^2$, ^2, ²) into clean Plotly HTML."""
+    import re as _re
+    if not text:
+        return ""
+    s = str(text)
+    # Strip surrounding $...$ math delimiters used by Matplotlib mathtext
+    s = _re.sub(r"\$([^$]+)\$", r"\1", s)
+    s = s.replace("\\Delta", "Δ").replace("\\eta", "η").replace("\\beta", "β").replace("\\alpha", "α").replace("\\theta", "θ").replace("\\sigma", "σ").replace("\\rho", "ρ")
+    s = _re.sub(r"\^\{([^}]+)\}", r"<sup>\1</sup>", s)
+    s = _re.sub(r"\^([0-9A-Za-z+\-]+)", r"<sup>\1</sup>", s)
+    s = _re.sub(r"_\{([^}]+)\}", r"<sub>\1</sub>", s)
+    s = s.replace("²", "<sup>2</sup>").replace("³", "<sup>3</sup>")
+    return s
+
+
 def _rgba_to_css(color: Any, default: str = "#2563eb") -> str:
     try:
         r, g, b, a = mcolors.to_rgba(color)
@@ -137,24 +153,113 @@ class PsychAIFigureEngine:
         nrows = max(1, len(y_rows))
         ncols = max(1, math.ceil(len(data_axes) / nrows))
 
-        subplot_titles = [
-            (ax.get_title() or ax.get_title(loc="left") or "").strip()
-            for ax in data_axes
-        ]
+        subplot_titles = []
+        for ax in data_axes:
+            raw_t = (ax.get_title() or ax.get_title(loc="left") or "").strip()
+            if ncols > 1 and len(raw_t) > 36:
+                raw_t = raw_t[:34].rstrip() + "…"
+            subplot_titles.append(_to_plotly_html(raw_t))
+        specs = []
+        has_any_3d = False
+        for ri in range(nrows):
+            row_specs = []
+            for ci in range(ncols):
+                pos_idx = ri * ncols + ci
+                if pos_idx < len(data_axes) and getattr(data_axes[pos_idx], "name", "") == "3d":
+                    row_specs.append({"type": "scene"})
+                    has_any_3d = True
+                else:
+                    row_specs.append({"type": "xy"})
+            specs.append(row_specs)
+
         pfig = make_subplots(
             rows=nrows,
             cols=ncols,
+            specs=specs,
             subplot_titles=subplot_titles if any(subplot_titles) else None,
-            horizontal_spacing=0.12 if ncols > 1 else 0.05,
-            vertical_spacing=0.18 if nrows > 1 else 0.08,
+            horizontal_spacing=0.14 if (ncols > 1 and has_any_3d) else (0.26 if ncols > 1 else 0.05),
+            vertical_spacing=0.20 if nrows > 1 else 0.08,
         )
 
         total_traces = 0
+        prev_yticks: List[Tuple[float, str]] = []
+        scene_counter = 0
         for idx, ax in enumerate(data_axes):
             r = (idx // ncols) + 1
             c = (idx % ncols) + 1
+            is_3d_ax = getattr(ax, "name", "") == "3d"
             xlabel = (ax.get_xlabel() or "").strip()
             ylabel = (ax.get_ylabel() or "").strip()
+            zlabel = (ax.get_zlabel() or "").strip() if is_3d_ax and hasattr(ax, "get_zlabel") else ""
+
+            if is_3d_ax:
+                scene_counter += 1
+                ax_traces_3d = 0
+                total_3d_pts = sum(
+                    len(getattr(c_obj, "_offsets3d", ([], [], []))[0])
+                    for c_obj in ax.collections
+                    if getattr(c_obj, "_offsets3d", None) is not None
+                )
+                marker_sz_3d = 3.2 if total_3d_pts > 600 else (4.0 if total_3d_pts > 200 else 5.2)
+                marker_op_3d = 0.82 if total_3d_pts > 600 else (0.86 if total_3d_pts > 200 else 0.90)
+                for col in ax.collections:
+                    off3 = getattr(col, "_offsets3d", None)
+                    if off3 is None or len(off3) != 3:
+                        continue
+                    x3, y3, z3 = off3
+                    xs, ys, zs = [], [], []
+                    for xv, yv, zv in zip(x3, y3, z3):
+                        xf, yf, zf = float(xv), float(yv), float(zv)
+                        if math.isfinite(xf) and math.isfinite(yf) and math.isfinite(zf):
+                            xs.append(round(xf, 4))
+                            ys.append(round(yf, 4))
+                            zs.append(round(zf, 4))
+                    if not xs:
+                        continue
+                    lbl = str(col.get_label() or "")
+                    ser = "" if lbl.startswith("_") else lbl
+                    fc = col.get_facecolor()
+                    if fc is not None and len(fc) > 0:
+                        mcol = _rgba_to_css(fc[0])
+                    else:
+                        mcol = "#2563eb"
+                    ser_html = _to_plotly_html(ser)
+                    pfig.add_trace(
+                        go.Scatter3d(
+                            x=xs, y=ys, z=zs,
+                            mode="markers",
+                            name=ser_html or "Points",
+                            legendgroup=ser_html or None,
+                            marker=dict(size=marker_sz_3d, color=mcol, opacity=marker_op_3d, line=dict(width=0)),
+                            showlegend=bool(ser) and not (ncols > 1 and total_traces > 0),
+                            hovertemplate=(
+                                f"<b>{ser_html or 'Point'}</b><br>"
+                                f"{_to_plotly_html(xlabel or 'X')}: %{{x}}<br>"
+                                f"{_to_plotly_html(ylabel or 'Y')}: %{{y}}<br>"
+                                f"{_to_plotly_html(zlabel or 'Z')}: %{{z}}<extra></extra>"
+                            ),
+                        ),
+                        row=r, col=c,
+                    )
+                    ax_traces_3d += 1
+                scene_key = "scene" if scene_counter == 1 else f"scene{scene_counter}"
+                axis_style_3d = dict(
+                    showbackground=True,
+                    backgroundcolor="rgba(241,245,249,0.55)",
+                    gridcolor="#cbd5e1",
+                    zerolinecolor="#94a3b8",
+                )
+                pfig.update_layout(**{
+                    scene_key: dict(
+                        xaxis=dict(title=_to_plotly_html(xlabel or "Dim 1"), **axis_style_3d),
+                        yaxis=dict(title=_to_plotly_html(ylabel or "Dim 2"), **axis_style_3d),
+                        zaxis=dict(title=_to_plotly_html(zlabel or "Dim 3"), **axis_style_3d),
+                        aspectmode="cube",
+                        camera=dict(eye=dict(x=1.65, y=1.65, z=1.25)),
+                    )
+                })
+                total_traces += ax_traces_3d
+                continue
 
             xticks: List[Tuple[float, str]] = []
             try:
@@ -195,66 +300,155 @@ class PsychAIFigureEngine:
                         text=text_vals if z.size <= 144 else None,
                         texttemplate="%{text}" if z.size <= 144 else None,
                         colorscale="RdBu_r" if (np.nanmin(z) < 0) else "Blues",
+                        colorbar=dict(thickness=14, len=0.88, xpad=8),
                         hovertemplate="Row: %{y}<br>Col: %{x}<br>Value: %{z}<extra></extra>",
                     ),
                     row=r, col=c,
                 )
-                pfig.update_yaxes(autorange="reversed", row=r, col=c)
+                if z.shape[0] == z.shape[1]:
+                    x_anchor = "x" if idx == 0 else f"x{idx + 1}"
+                    pfig.update_yaxes(autorange="reversed", scaleanchor=x_anchor, scaleratio=1, constrain="domain", row=r, col=c)
+                    pfig.update_xaxes(constrain="domain", row=r, col=c)
+                else:
+                    pfig.update_yaxes(autorange="reversed", row=r, col=c)
                 ax_traces += 1
 
-            # 2. Bar Charts (Rectangle patches)
+            # 2. Bar Charts & Continuous Histograms (Rectangle patches)
+            # Keep zero-value bars (e.g. barh with width=0, height=0.8) so zero categories are never dropped
             rects = [
                 p for p in ax.patches
                 if isinstance(p, Rectangle) and p is not ax.patch
-                and abs(float(p.get_width())) > 1e-9 and abs(float(p.get_height())) > 1e-9
+                and (abs(float(p.get_width())) > 1e-9 or abs(float(p.get_height())) > 1e-9)
             ]
             if rects and ax_traces == 0:
-                # Detect horizontal vs vertical bars
                 horiz_votes = sum(
                     1 for p in rects
-                    if abs(float(p.get_x())) < 1e-6 and len(yticks) >= 2 and abs(float(p.get_height())) <= 0.95
+                    if (abs(float(p.get_x())) < 1e-6 or abs(float(p.get_x()) + float(p.get_width())) < 1e-6)
+                    and abs(float(p.get_y())) > 1e-6
                 )
-                is_horiz = horiz_votes >= max(1, len(rects) // 2)
-                # Group bars by legend series label (or single series)
+                vert_votes = sum(
+                    1 for p in rects
+                    if (abs(float(p.get_y())) < 1e-6 or abs(float(p.get_y()) + float(p.get_height())) < 1e-6)
+                    and abs(float(p.get_x())) > 1e-6
+                )
+                if horiz_votes == vert_votes:
+                    horiz_votes = sum(
+                        1 for p in rects
+                        if abs(float(p.get_x())) < 1e-6 and len(yticks) >= 2 and abs(float(p.get_height())) <= 0.95
+                    )
+                    is_horiz = horiz_votes >= max(1, len(rects) // 2)
+                else:
+                    is_horiz = horiz_votes > vert_votes
+                effective_yticks = yticks if yticks else (prev_yticks if (is_horiz and c > 1) else [])
+                hide_shared_y_ticks = bool(is_horiz and (not yticks) and effective_yticks and c > 1)
+
+                # Detect continuous numeric histogram (numeric xticks + multiple bars)
+                def _is_numeric_ticks(tks: List[Tuple[float, str]]) -> bool:
+                    if not tks:
+                        return True
+                    ok_n = 0
+                    for _, l in tks:
+                        try:
+                            float(l.replace("−", "-"))
+                            ok_n += 1
+                        except Exception:
+                            pass
+                    return ok_n >= max(1, int(len(tks) * 0.8))
+
+                is_numeric_x_hist = (not is_horiz) and len(rects) >= 6 and _is_numeric_ticks(xticks)
+
                 grouped: Dict[str, List[Rectangle]] = {}
                 for p in rects:
                     lbl = str(p.get_label() or "")
                     ser = "" if lbl.startswith("_") else lbl
                     grouped.setdefault(ser, []).append(p)
                 for ser, plist in grouped.items():
-                    cats, vals, cols = [], [], []
+                    cats, vals, widths, cols = [], [], [], []
                     for p in plist:
                         bx, by = float(p.get_x()), float(p.get_y())
                         w, h = float(p.get_width()), float(p.get_height())
                         if is_horiz:
-                            cats.append(_nearest_tick_label(by + h / 2.0, yticks))
+                            cats.append(_to_plotly_html(_nearest_tick_label(by + h / 2.0, effective_yticks)))
                             vals.append(round(bx + w, 4))
-                        else:
-                            cats.append(_nearest_tick_label(bx + w / 2.0, xticks))
+                            widths.append(None)
+                        elif is_numeric_x_hist:
+                            cats.append(round(bx + w / 2.0, 4))
                             vals.append(round(by + h, 4))
+                            widths.append(round(abs(w) * 0.94, 5))
+                        else:
+                            cats.append(_to_plotly_html(_nearest_tick_label(bx + w / 2.0, xticks)))
+                            vals.append(round(by + h, 4))
+                            widths.append(None)
                         cols.append(_rgba_to_css(p.get_facecolor()))
+                    # Apply clean multi-color palette for uniform single-series bars,
+                    # or vivid density gradient for continuous histograms
+                    if len(grouped) == 1 and len(set(cols)) == 1 and len(cols) >= 2:
+                        if is_numeric_x_hist:
+                            vmax = max(vals) if vals else 1.0
+                            cols = [
+                                f"rgba({int(14 + 95*(v/max(vmax,1e-9)))},{int(165 - 115*(v/max(vmax,1e-9)))},{int(233 - 45*(v/max(vmax,1e-9)))},0.88)"
+                                for v in vals
+                            ]
+                        elif len(cols) <= 24:
+                            pal = ["#2563eb", "#0891b2", "#059669", "#7c3aed", "#d97706", "#dc2626", "#4f46e5", "#0d9488", "#db2777", "#65a30d", "#ea580c", "#6366f1"]
+                            cols = [pal[i % len(pal)] for i in range(len(cols))]
                     if is_horiz:
+                        max_lbl = 24 if ncols > 1 else 36
+                        short_cats: List[str] = []
+                        seen_cats: Dict[str, int] = {}
+                        for c_str in cats:
+                            if len(c_str) > max_lbl:
+                                # Middle-ellipsis keeps both prefix and distinguishing suffix (e.g. percentile50 vs percentile80)
+                                head_n = max(8, (max_lbl - 1) // 2 - 2)
+                                tail_n = max(8, max_lbl - 1 - head_n)
+                                disp = f"{c_str[:head_n]}…{c_str[-tail_n:]}"
+                            else:
+                                disp = c_str
+                            if disp in seen_cats:
+                                seen_cats[disp] += 1
+                                disp = f"{disp} ({seen_cats[disp]})"
+                            else:
+                                seen_cats[disp] = 1
+                            short_cats.append(disp)
                         pfig.add_trace(
                             go.Bar(
-                                y=cats, x=vals, orientation="h",
-                                name=ser or (xlabel or "Value"),
+                                y=short_cats, x=vals, orientation="h",
+                                customdata=cats,
+                                name=_to_plotly_html(ser or (xlabel or "Value")),
                                 marker_color=cols,
                                 showlegend=bool(ser),
-                                hovertemplate="%{y}<br>" + (xlabel or "Value") + ": %{x}<extra></extra>",
+                                hovertemplate="%{customdata}<br>" + _to_plotly_html(xlabel or "Value") + ": %{x}<extra></extra>",
                             ),
                             row=r, col=c,
                         )
+                        if hide_shared_y_ticks:
+                            pfig.update_yaxes(showticklabels=False, row=r, col=c)
+                    elif is_numeric_x_hist:
+                        pfig.add_trace(
+                            go.Bar(
+                                x=cats, y=vals, width=widths,
+                                name=_to_plotly_html(ser or (ylabel or "Count")),
+                                marker=dict(color=cols, line=dict(color="#ffffff", width=0.8)),
+                                showlegend=bool(ser),
+                                hovertemplate=(_to_plotly_html(xlabel or "X") + ": %{x}<br>" + _to_plotly_html(ylabel or "Count") + ": %{y}<extra></extra>"),
+                            ),
+                            row=r, col=c,
+                        )
+                        if hide_shared_y_ticks:
+                            pfig.update_yaxes(showticklabels=False, row=r, col=c)
                     else:
                         pfig.add_trace(
                             go.Bar(
                                 x=cats, y=vals,
-                                name=ser or (ylabel or "Value"),
+                                name=_to_plotly_html(ser or (ylabel or "Value")),
                                 marker_color=cols,
                                 showlegend=bool(ser),
-                                hovertemplate="%{x}<br>" + (ylabel or "Value") + ": %{y}<extra></extra>",
+                                hovertemplate="%{x}<br>" + _to_plotly_html(ylabel or "Value") + ": %{y}<extra></extra>",
                             ),
                             row=r, col=c,
                         )
+                        if hide_shared_y_ticks:
+                            pfig.update_yaxes(showticklabels=False, row=r, col=c)
                     ax_traces += 1
 
             # 3. Scatter Plots (PathCollection)
@@ -271,12 +465,22 @@ class PsychAIFigureEngine:
                 if not xs:
                     continue
                 fc = col.get_facecolor()
-                css_c = _rgba_to_css(fc[0]) if (fc is not None and len(fc) > 0) else "#2563eb"
+                if fc is not None and len(fc) == len(offsets):
+                    marker_colors = [_rgba_to_css(fc[i]) for i in range(len(offsets)) if math.isfinite(float(offsets[i][0])) and math.isfinite(float(offsets[i][1]))]
+                elif fc is not None and len(fc) > 0:
+                    marker_colors = _rgba_to_css(fc[0])
+                else:
+                    marker_colors = "#2563eb"
+                ser_html = _to_plotly_html(ser)
+                n_pts_2d = len(xs)
+                m_sz_2d = 5.5 if n_pts_2d > 250 else 7.5
+                m_line_2d = dict(width=0.25, color="rgba(255,255,255,0.6)") if n_pts_2d > 250 else dict(width=0.5, color="#ffffff")
                 pfig.add_trace(
                     go.Scatter(
                         x=xs, y=ys, mode="markers",
-                        name=ser or "Points",
-                        marker=dict(size=8, color=css_c, line=dict(width=0.6, color="#ffffff")),
+                        name=ser_html or "Points",
+                        legendgroup=ser_html or None,
+                        marker=dict(size=m_sz_2d, color=marker_colors, opacity=0.86, line=m_line_2d),
                         showlegend=bool(ser),
                     ),
                     row=r, col=c,
@@ -298,9 +502,24 @@ class PsychAIFigureEngine:
                     ys_num = [float(v) for v in ydata]
                 except Exception:
                     continue
-                step = max(1, len(xs_num) // 300)
-                xs_use = [round(xs_num[i], 4) for i in range(0, len(xs_num), step) if math.isfinite(xs_num[i]) and math.isfinite(ys_num[i])]
-                ys_use = [round(ys_num[i], 4) for i in range(0, len(xs_num), step) if math.isfinite(xs_num[i]) and math.isfinite(ys_num[i])]
+                # Handle axvline (vertical reference lines where ydata is [0, 1] in blended axes coords)
+                if len(xs_num) == 2 and abs(xs_num[0] - xs_num[1]) < 1e-9 and ys_num == [0.0, 1.0]:
+                    ylo, yhi = ax.get_ylim()
+                    xs_use = [round(xs_num[0], 4), round(xs_num[0], 4)]
+                    ys_use = [round(float(ylo), 4), round(float(yhi), 4)]
+                else:
+                    step = max(1, len(xs_num) // 300)
+                    raw_xs = [xs_num[i] for i in range(0, len(xs_num), step) if math.isfinite(xs_num[i]) and math.isfinite(ys_num[i])]
+                    ys_use = [round(ys_num[i], 4) for i in range(0, len(xs_num), step) if math.isfinite(xs_num[i]) and math.isfinite(ys_num[i])]
+                    # If this axis uses categorical string xticks (e.g., PC1, PC2, PC3), align line x to same category labels
+                    has_cat_xticks = bool(xticks) and not all(
+                        (lambda s: s.replace(".", "", 1).replace("-", "", 1).replace("−", "", 1).isdigit())(l)
+                        for _, l in xticks
+                    )
+                    if has_cat_xticks and len(raw_xs) <= 25:
+                        xs_use = [_to_plotly_html(_nearest_tick_label(xv, xticks)) for xv in raw_xs]
+                    else:
+                        xs_use = [round(xv, 4) for xv in raw_xs]
                 if len(xs_use) < 2:
                     continue
                 ls = line.get_linestyle()
@@ -318,27 +537,82 @@ class PsychAIFigureEngine:
                 )
                 ax_traces += 1
 
+            # If an axis is a custom vector diagram (e.g., mediation path diagram with boxes/arrows/text
+            # and ax.axis("off")) that produced zero Plotly traces, fall back to crisp high-DPI PNG
+            # rather than rendering an empty subplot.
+            if ax_traces == 0:
+                has_custom_diagram = (
+                    (not getattr(ax, "axison", True))
+                    or len(ax.texts) >= 2
+                    or any(not isinstance(p, Rectangle) for p in ax.patches)
+                )
+                if has_custom_diagram:
+                    return None
+
             if xlabel:
-                pfig.update_xaxes(title_text=xlabel, row=r, col=c)
+                pfig.update_xaxes(title_text=_to_plotly_html(xlabel), title_standoff=8, automargin=True, row=r, col=c)
+            else:
+                pfig.update_xaxes(automargin=True, row=r, col=c)
             if ylabel:
-                pfig.update_yaxes(title_text=ylabel, row=r, col=c)
+                pfig.update_yaxes(title_text=_to_plotly_html(ylabel), title_standoff=8, automargin=True, row=r, col=c)
+            else:
+                pfig.update_yaxes(automargin=True, row=r, col=c)
             total_traces += ax_traces
+            if yticks:
+                prev_yticks = yticks
 
         if total_traces == 0:
             return None
 
+        if ncols > 1 and any(subplot_titles):
+            pfig.update_annotations(font_size=12)
+
         w_in, h_in = fig.get_size_inches()
-        height_px = max(320, min(580, int(h_in * 88)))
-        suptitle = fig._suptitle.get_text().strip() if getattr(fig, "_suptitle", None) is not None else ""
-        pfig.update_layout(
+        height_px = max(300, min(520, int(h_in * 82)))
+        if has_any_3d:
+            height_px = max(410, height_px)
+        width_px: Optional[int] = None
+        margin_dict = dict(l=55, r=24, t=54 if (any(subplot_titles) or getattr(fig, "_suptitle", None) is not None) else 32, b=78)
+        # Keep square heatmaps / confusion / correlation matrices compact & strictly 1:1 square
+        is_single_matrix = (
+            len(data_axes) == 1
+            and len(pfig.data) == 1
+            and getattr(pfig.data[0], "type", "") == "heatmap"
+        )
+        if is_single_matrix:
+            z_mat = pfig.data[0].z
+            n_rows = len(z_mat) if z_mat is not None else 4
+            n_cols = len(z_mat[0]) if (z_mat is not None and n_rows > 0 and z_mat[0] is not None) else n_rows
+            if n_rows == n_cols:
+                cell_px = max(34, min(56, int(260 / max(n_rows, 2))))
+                plot_side = max(190, min(320, n_rows * cell_px))
+                x_lbls = list(pfig.data[0].x or [])
+                y_lbls = list(pfig.data[0].y or [])
+                max_y_len = max((len(str(v)) for v in y_lbls), default=6)
+                max_x_len = max((len(str(v)) for v in x_lbls), default=6)
+                m_left = max(62, min(145, max_y_len * 7 + 18))
+                m_bottom = max(58, min(115, max_x_len * 5 + 24))
+                m_top = 56
+                m_right = 76
+                height_px = plot_side + m_top + m_bottom
+                width_px = plot_side + m_left + m_right
+                margin_dict = dict(l=m_left, r=m_right, t=m_top, b=m_bottom)
+                pfig.update_xaxes(constrain="domain", row=1, col=1)
+                pfig.update_yaxes(autorange="reversed", scaleanchor="x", scaleratio=1, constrain="domain", row=1, col=1)
+
+        suptitle = _to_plotly_html(fig._suptitle.get_text().strip()) if getattr(fig, "_suptitle", None) is not None else ""
+        layout_kwargs: Dict[str, Any] = dict(
             template="plotly_white",
             height=height_px,
             title=dict(text=suptitle, x=0.02, font=dict(size=14)) if suptitle else None,
-            margin=dict(l=55, r=24, t=48 if (suptitle or any(subplot_titles)) else 24, b=52),
+            margin=margin_dict,
             hovermode="closest",
             font=dict(family="Noto Sans CJK SC, Noto Sans CJK TC, Microsoft YaHei, DejaVu Sans, sans-serif", size=12),
-            legend=dict(orientation="h", yanchor="bottom", y=-0.24, xanchor="left", x=0),
+            legend=dict(orientation="h", yanchor="top", y=-0.28, xanchor="center", x=0.5),
         )
+        if width_px is not None:
+            layout_kwargs["width"] = width_px
+        pfig.update_layout(**layout_kwargs)
         return json.loads(pfig.to_json())
 
     @classmethod
@@ -379,12 +653,19 @@ class PsychAIFigureEngine:
             pad_inches=pad_inches,
             facecolor="white",
         )
+        sidecar = cls.plotly_sidecar_path(out_path)
         if plotly_spec is not None:
             try:
-                cls.plotly_sidecar_path(out_path).write_text(
+                sidecar.write_text(
                     json.dumps(plotly_spec, ensure_ascii=False, separators=(",", ":")),
                     encoding="utf-8",
                 )
+            except Exception:
+                pass
+        else:
+            try:
+                if sidecar.exists():
+                    sidecar.unlink()
             except Exception:
                 pass
         if close:

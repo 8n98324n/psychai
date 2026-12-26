@@ -44,6 +44,7 @@ MODALITY_LABELS = {
     "gait": "🚶 步態動態 (Gait)",
     "cardiac": "💓 心搏與 HRV (Cardiac)",
     "eda": "⚡ 皮電反應 (EDA/GSR)",
+    "eeg": "🧠 腦電頻譜 (EEG)",
     "physio": "❤️ 生理訊號 (Physio)",
 }
 
@@ -307,14 +308,26 @@ def run_multimodal_fusion(
     if dv_column and dv_column in merged.columns:
         dv_col = dv_column
     else:
-        dv_cands = [c for c in dv_df.columns if c != dv_id_col and c in merged.columns]
+        meta_skip = {
+            "exp", "experiment", "study", "version", "session", "trial", "run", "block",
+            "row_index", "index", "unnamed: 0", "pid", "id", "subject_id", "participant_id",
+        }
+        raw_cands = [c for c in dv_df.columns if c != dv_id_col and c in merged.columns]
+        # Filter out zero-variance (constant) columns so CV never evaluates against a constant DV
+        varying_cands = [c for c in raw_cands if int(merged[c].dropna().nunique()) >= 2]
+        non_meta_cands = [c for c in varying_cands if str(c).strip().lower() not in meta_skip]
+        dv_cands = non_meta_cands or varying_cands or raw_cands
         pref = next(
             (
                 c
                 for c in dv_cands
                 if any(
                     k in str(c).lower()
-                    for k in ("label", "target", "dv", "score", "cond", "group", "emotion", "phq", "gad")
+                    for k in (
+                        "label", "target", "dv", "score", "cond", "group", "emotion",
+                        "phq", "gad", "self_", "inspir", "symp", "elev", "affect",
+                        "stress", "anx", "dep", "rating", "valence", "arousal",
+                    )
                 )
             ),
             None,
@@ -328,11 +341,14 @@ def run_multimodal_fusion(
 
     y_raw = work[dv_col]
     n_unique = int(y_raw.nunique())
+    if n_unique < 2:
+        raise RuntimeError(
+            f"目標變數「{dv_col}」在目前對齊樣本（N={len(work)}）中為常數（僅 1 個唯一值，變異數為 0），"
+            "請於右側「目標資料表 / 應變項 (DV)」改選具有變異的目標欄位後重跑。"
+        )
     is_num_y = bool(pd.api.types.is_numeric_dtype(y_raw))
     min_cls_cnt = int(y_raw.value_counts().min()) if n_unique >= 1 else 0
     is_clf = (not is_num_y) or (2 <= n_unique <= 6 and min_cls_cnt >= 2 and float(y_raw.max() - y_raw.min()) <= 10.0)
-    if is_clf and n_unique < 2:
-        raise RuntimeError(f"目標變數「{dv_col}」在目前對齊樣本（N={len(work)}）中僅有 1 個類別，請改選包含至少 2 個類別或連續數值的目標變數。")
 
     if is_clf:
         y, _ = pd.factorize(y_raw)

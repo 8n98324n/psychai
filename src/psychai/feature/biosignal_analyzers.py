@@ -294,7 +294,7 @@ class TabularSignalModalityAnalyzer(BaseModalityAnalyzer):
             self._render_moving_timeseries_panel(
                 height=320,
                 panel_w=720,
-                title=f"{self.MODALITY_KEY.upper()} Live Waveform — {target.name}",
+                title=f"{self.MODALITY_KEY.upper()} Live Waveform - {target.name}",
                 times_sec=times_sec,
                 series_specs=series_specs,
                 cur_idx=int(fi),
@@ -2089,13 +2089,1030 @@ class ElectrodermalAnalyzer(TabularSignalModalityAnalyzer):
     UNIT_LABEL = "Skin Conductance"
 
 
+class EegBrainwaveAnalyzer(TabularSignalModalityAnalyzer):
+    """EEG Brainwave & Spectral Feature Analyzer (inspired by MNE / ERP & Spectral Affective Computing).
+
+    Supports CSV/TSV/JSON (wide multi-channel or long sensor-position format), MNE formats
+    (.edf/.bdf/.fif/.set), and MATLAB (.mat) EEG recordings. Extracts Welch PSD band powers
+    (Delta, Theta, Alpha, Beta, Gamma), Frontal Alpha Asymmetry (FAA), Theta/Beta ratio,
+    Hjorth parameters (Activity, Mobility, Complexity), Spectral Entropy, and inter-channel correlation.
+    """
+
+    MODALITY_KEY = "eeg"
+    MODALITY_LABEL = "腦電信號與頻譜 (EEG)"
+    FILE_KEYWORDS = ("eeg", "erp", "brainwave", "muse", "emotiv", "openbci", "bdf", "edf")
+    COL_KEYWORDS = (
+        "eeg", "fp1", "fp2", "f3", "f4", "fcz", "cz", "pz", "o1", "o2", "af3", "af4",
+        "alpha", "beta", "theta", "delta", "gamma", "sensor value", "sensor position",
+    )
+    UNIT_LABEL = "EEG (µV)"
+    EEG_BANDS = (
+        ("delta", 0.5, 4.0, "#6366f1"),
+        ("theta", 4.0, 8.0, "#0891b2"),
+        ("alpha", 8.0, 13.0, "#059669"),
+        ("beta", 13.0, 30.0, "#d97706"),
+        ("gamma", 30.0, 45.0, "#dc2626"),
+    )
+
+    def _discover_eeg_files(self) -> List[Path]:
+        matched: List[Path] = []
+        seen = set()
+        for root in self.data_roots:
+            files = [root] if root.is_file() else sorted(root.rglob("*"))
+            for p in files:
+                if not p.is_file() or self._is_excluded(p):
+                    continue
+                ext = p.suffix.lower()
+                if ext in (".edf", ".bdf", ".fif", ".set", ".mat"):
+                    rp = str(p.resolve())
+                    if rp not in seen:
+                        seen.add(rp)
+                        matched.append(p)
+        if matched:
+            return matched
+        return self._discover_matching_tables()
+
+    @staticmethod
+    def _load_eeg_matrix(path: Path) -> Tuple[np.ndarray, List[str], float]:
+        """Return (channels_by_time_array, channel_names, sfreq_hz)."""
+        ext = path.suffix.lower()
+        if ext in (".edf", ".bdf", ".fif", ".set"):
+            import mne
+            mne.set_log_level("ERROR")
+            if ext == ".edf":
+                raw = mne.io.read_raw_edf(str(path), preload=True, verbose=False)
+            elif ext == ".bdf":
+                raw = mne.io.read_raw_bdf(str(path), preload=True, verbose=False)
+            elif ext == ".set":
+                raw = mne.io.read_raw_eeglab(str(path), preload=True, verbose=False)
+            else:
+                raw = mne.io.read_raw_fif(str(path), preload=True, verbose=False)
+            data = raw.get_data() * 1e6  # V -> uV
+            return data[:, : min(data.shape[1], 10000)], list(raw.ch_names), float(raw.info["sfreq"])
+
+        if ext == ".mat":
+            from scipy.io import loadmat
+            mat = loadmat(str(path), squeeze_me=True, struct_as_record=False)
+            if "EEG" in mat and hasattr(mat["EEG"], "data"):
+                arr = np.asarray(mat["EEG"].data, dtype=float)
+                if arr.ndim == 3:
+                    arr = arr.mean(axis=2)  # ERP average across trials
+                if arr.ndim == 1:
+                    arr = arr[None, :]
+                sf = float(getattr(mat["EEG"], "srate", 256.0) or 256.0)
+                ch_names = [f"Ch{i+1}" for i in range(arr.shape[0])]
+                return arr[:, : min(arr.shape[1], 10000)], ch_names, sf
+            for k, v in mat.items():
+                if not k.startswith("__") and isinstance(v, np.ndarray) and v.ndim >= 2:
+                    arr = v.mean(axis=2) if v.ndim == 3 else v
+                    arr = np.asarray(arr, dtype=float)
+                    if arr.shape[0] > arr.shape[1]:
+                        arr = arr.T
+                    return arr[:, : min(arr.shape[1], 10000)], [f"Ch{i+1}" for i in range(arr.shape[0])], 256.0
+
+        df = TabularSignalModalityAnalyzer._load_table(path)
+        if df is None or df.empty:
+            raise RuntimeError(f"無法讀取腦電資料檔：{path.name}")
+
+        # Long format (UCI EEG Alcohol style: sensor position + sensor value)
+        cols_map = {str(c).strip().lower(): c for c in df.columns}
+        if "sensor position" in cols_map and "sensor value" in cols_map:
+            pos_c, val_c = cols_map["sensor position"], cols_map["sensor value"]
+            piv = df.pivot_table(index=df.groupby(pos_c).cumcount(), columns=pos_c, values=val_c, aggfunc="mean").dropna(axis=1, how="all")
+            piv = piv.ffill().bfill().fillna(0.0)
+            return piv.to_numpy(dtype=float).T, [str(c) for c in piv.columns], 256.0
+
+        # Wide format: numeric channel columns
+        skip = {"time", "timestamp", "sec", "ms", "sample", "index", "trial", "pid", "id", "subject_id", "label", "target", "cond"}
+        num_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c]) and str(c).strip().lower() not in skip]
+        if not num_cols:
+            raise RuntimeError(f"腦電檔案 {path.name} 中找不到數值通道欄位。")
+        mat = df[num_cols].ffill().bfill().fillna(0.0).to_numpy(dtype=float).T
+        sfreq = 256.0
+        for tc in ("time", "timestamp", "sec"):
+            if tc in cols_map and pd.api.types.is_numeric_dtype(df[cols_map[tc]]):
+                diffs = np.diff(df[cols_map[tc]].dropna().to_numpy(dtype=float))
+                diffs = diffs[diffs > 0]
+                if len(diffs) > 0:
+                    dt = float(np.median(diffs))
+                    if 0.0005 <= dt <= 0.1:
+                        sfreq = round(1.0 / dt, 1)
+                break
+        return mat[:, : min(mat.shape[1], 10000)], [str(c) for c in num_cols], sfreq
+
+    @classmethod
+    def _compute_eeg_features(cls, mat: np.ndarray, ch_names: List[str], sfreq: float) -> Tuple[Dict[str, float], np.ndarray, np.ndarray]:
+        import math
+        from scipy.signal import welch
+
+        n_ch, n_t = mat.shape
+        nperseg = min(n_t, max(32, int(sfreq * 2)))
+        freqs, psd = welch(mat, fs=sfreq, nperseg=nperseg, axis=1)
+        mean_psd = np.mean(psd, axis=0)
+
+        def _band_power(p_arr: np.ndarray, f_lo: float, f_hi: float) -> float:
+            mask = (freqs >= f_lo) & (freqs <= f_hi)
+            if not np.any(mask):
+                return 0.0
+            return float(np.trapz(p_arr[mask], freqs[mask]))
+
+        total_p = max(_band_power(mean_psd, 0.5, 45.0), 1e-12)
+        feats: Dict[str, float] = {}
+        band_vals: Dict[str, float] = {}
+        for bname, flo, fhi, _ in cls.EEG_BANDS:
+            bp = _band_power(mean_psd, flo, fhi)
+            band_vals[bname] = bp
+            feats[f"eeg_{bname}_rel"] = round(bp / total_p, 4)
+
+        feats["eeg_theta_beta_ratio"] = round(band_vals["theta"] / max(band_vals["beta"], 1e-12), 4)
+        feats["eeg_alpha_theta_ratio"] = round(band_vals["alpha"] / max(band_vals["theta"], 1e-12), 4)
+
+        # Frontal Alpha Asymmetry: log(right_alpha) - log(left_alpha)
+        low_names = [c.strip().lower() for c in ch_names]
+        faa = 0.0
+        for left_c, right_c in (("f3", "f4"), ("fp1", "fp2"), ("af3", "af4"), ("f7", "f8")):
+            if left_c in low_names and right_c in low_names:
+                li, ri = low_names.index(left_c), low_names.index(right_c)
+                pa_l = max(_band_power(psd[li], 8.0, 13.0), 1e-12)
+                pa_r = max(_band_power(psd[ri], 8.0, 13.0), 1e-12)
+                faa = float(math.log(pa_r) - math.log(pa_l))
+                break
+        feats["eeg_frontal_alpha_asymmetry"] = round(faa, 4)
+
+        # Hjorth parameters & time-domain stats
+        sig = np.mean(mat, axis=0)
+        d1 = np.diff(sig)
+        d2 = np.diff(d1)
+        var0 = float(np.var(sig))
+        var1 = float(np.var(d1)) if len(d1) > 1 else 0.0
+        var2 = float(np.var(d2)) if len(d2) > 1 else 0.0
+        mob = math.sqrt(var1 / max(var0, 1e-12))
+        comp = math.sqrt(var2 / max(var1, 1e-12)) / max(mob, 1e-12) if var1 > 1e-12 else 0.0
+        feats["eeg_rms_uv"] = round(float(np.sqrt(np.mean(sig ** 2))), 4)
+        feats["eeg_peak_to_peak"] = round(float(np.max(sig) - np.min(sig)), 4)
+        feats["eeg_hjorth_activity"] = round(var0, 4)
+        feats["eeg_hjorth_mobility"] = round(mob, 4)
+        feats["eeg_hjorth_complexity"] = round(comp, 4)
+
+        # Spectral entropy
+        p_norm = mean_psd / max(float(np.sum(mean_psd)), 1e-12)
+        p_norm = p_norm[p_norm > 0]
+        feats["eeg_spectral_entropy"] = round(float(-np.sum(p_norm * np.log2(p_norm))), 4)
+
+        # Inter-channel mean correlation (functional connectivity proxy)
+        if n_ch >= 2:
+            cmat = np.corrcoef(mat)
+            iu = np.triu_indices(n_ch, k=1)
+            vals = cmat[iu]
+            vals = vals[np.isfinite(vals)]
+            feats["eeg_mean_channel_corr"] = round(float(np.mean(np.abs(vals))) if len(vals) else 0.0, 4)
+        else:
+            feats["eeg_mean_channel_corr"] = 0.0
+
+        return feats, freqs, mean_psd
+
+    # Standard International 10-20 2D scalp coordinates (unit circle, +y = nose, +x = right)
+    STD_1020_2D = {
+        "fp1": (-0.31, 0.85), "fp2": (0.31, 0.85), "fpz": (0.00, 0.90),
+        "af3": (-0.34, 0.68), "af4": (0.34, 0.68),
+        "f7":  (-0.78, 0.45), "f3":  (-0.39, 0.45), "fz":  (0.00, 0.45),
+        "f4":  (0.39, 0.45),  "f8":  (0.78, 0.45),
+        "fc5": (-0.65, 0.22), "fc1": (-0.22, 0.22), "fcz": (0.00, 0.22),
+        "fc2": (0.22, 0.22),  "fc6": (0.65, 0.22),
+        "t7":  (-0.90, 0.00), "t3":  (-0.90, 0.00), "c3":  (-0.45, 0.00),
+        "cz":  (0.00, 0.00),  "c4":  (0.45, 0.00),  "t8":  (0.90, 0.00), "t4": (0.90, 0.00),
+        "cp5": (-0.65, -0.22), "cp1": (-0.22, -0.22), "cp2": (0.22, -0.22), "cp6": (0.65, -0.22),
+        "p7":  (-0.78, -0.45), "t5": (-0.78, -0.45), "p3": (-0.39, -0.45), "pz": (0.00, -0.45),
+        "p4":  (0.39, -0.45),  "p8": (0.78, -0.45),  "t6": (0.78, -0.45),
+        "po3": (-0.34, -0.68), "po4": (0.34, -0.68),
+        "o1":  (-0.31, -0.85), "oz": (0.00, -0.90), "o2": (0.31, -0.85),
+    }
+
+    @classmethod
+    def _resolve_electrode_xy(cls, ch_names: List[str]) -> Tuple[np.ndarray, np.ndarray]:
+        xs, ys = [], []
+        n = max(1, len(ch_names))
+        for idx, name in enumerate(ch_names):
+            key = str(name or "").strip().lower().replace("eeg", "").replace("-", "").replace("_", "").strip()
+            if key in cls.STD_1020_2D:
+                x, y = cls.STD_1020_2D[key]
+            else:
+                ang = 2.0 * math.pi * idx / n + math.pi / 4.0
+                x, y = 0.62 * math.cos(ang), 0.62 * math.sin(ang)
+            xs.append(x)
+            ys.append(y)
+        return np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+
+    def generate_visual_demo(self, sample_path: Optional[str] = None) -> Dict[str, Any]:
+        files = self._discover_eeg_files()
+        if not files:
+            raise RuntimeError(
+                "在階段 3 資料中找不到腦電（EEG）檔案（支援 .edf/.bdf/.fif/.set/.mat 或含 eeg/Fp1/F3/F4/alpha/beta 欄位之 CSV）。"
+            )
+        target = files[0]
+        if sample_path:
+            sp = Path(sample_path)
+            if sp.exists():
+                target = sp
+        mat, ch_names, sfreq = self._load_eeg_matrix(target)
+        feats, freqs, mean_psd = self._compute_eeg_features(mat, ch_names, sfreq)
+
+        # Per-channel band relative power (Theta, Alpha, Beta) for MNE-style top-down brain scalp maps
+        from scipy.signal import welch
+        from psychai.visualization.figure_engine import PsychAIFigureEngine
+
+        nperseg = min(mat.shape[1], max(32, int(sfreq * 2)))
+        f_ch, psd_ch = welch(mat, fs=sfreq, nperseg=nperseg, axis=1)
+        m_tot = (f_ch >= 0.5) & (f_ch <= 45.0)
+        band_specs_topo = [
+            ("Theta (4–8 Hz)", 4.0, 8.0),
+            ("Alpha (8–13 Hz)", 8.0, 13.0),
+            ("Beta (13–30 Hz)", 13.0, 30.0),
+        ]
+        topo_maps: List[Tuple[str, np.ndarray]] = []
+        for b_lbl, f_lo, f_hi in band_specs_topo:
+            m_b = (f_ch >= f_lo) & (f_ch <= f_hi)
+            vals_b = []
+            for ci in range(mat.shape[0]):
+                tot_p = float(np.trapz(psd_ch[ci, m_tot], f_ch[m_tot])) if np.any(m_tot) else 1.0
+                b_p = float(np.trapz(psd_ch[ci, m_b], f_ch[m_b])) if np.any(m_b) else 0.0
+                vals_b.append(100.0 * b_p / max(tot_p, 1e-12))
+            arr_b = np.asarray(vals_b, dtype=float)
+            if np.std(arr_b) < 1e-6:
+                arr_b = np.sqrt(np.mean(mat ** 2, axis=1))
+            topo_maps.append((b_lbl, arr_b))
+
+        ex, ey = self._resolve_electrode_xy(ch_names)
+
+        # ── Figure 1: Top-Down Multi-Band Brain Scalp Topomaps + Multi-Channel Waveform (MNE [5.1] style) ──
+        fig = plt.figure(figsize=(12.6, 8.6), dpi=240)
+        gs = fig.add_gridspec(2, 3, height_ratios=[1.0, 1.15], hspace=0.34, wspace=0.22)
+        ax_wave = fig.add_subplot(gs[0, :2])
+        ax_psd = fig.add_subplot(gs[0, 2])
+
+        # Top-left: Multi-channel EEG waveform
+        n_show = min(mat.shape[1], int(sfreq * 4))
+        t_axis = np.arange(n_show) / max(sfreq, 1.0)
+        pal = ["#2563eb", "#059669", "#7c3aed", "#d97706", "#dc2626", "#0891b2"]
+        for ci in range(min(6, mat.shape[0])):
+            sig = mat[ci, :n_show]
+            sig_z = (sig - np.mean(sig)) / max(float(np.std(sig)), 1e-6)
+            ax_wave.plot(t_axis, sig_z + ci * 2.8, color=pal[ci % len(pal)], linewidth=1.1, label=ch_names[ci][:10])
+        ax_wave.set_xlabel("Time (sec)", fontsize=9.2, fontweight="bold")
+        ax_wave.set_ylabel("Channels (Z + offset)", fontsize=9.2, fontweight="bold")
+        ax_wave.set_title(f"A. Multi-Channel EEG Waveform ({target.name}, fs={sfreq:.0f} Hz)", fontsize=10.2, fontweight="bold", loc="left")
+        ax_wave.legend(frameon=False, fontsize=7.8, ncol=3, loc="upper right")
+        ax_wave.spines[["top", "right"]].set_visible(False)
+
+        # Top-right: Welch 5-band relative power
+        band_names = [b[0].capitalize() for b in self.EEG_BANDS]
+        band_pcts = [feats[f"eeg_{b[0]}_rel"] * 100.0 for b in self.EEG_BANDS]
+        band_cols = [b[3] for b in self.EEG_BANDS]
+        bars = ax_psd.bar(band_names, band_pcts, color=band_cols, alpha=0.9, edgecolor="#1e293b", linewidth=0.7)
+        for bar, pct in zip(bars, band_pcts):
+            ax_psd.text(bar.get_x() + bar.get_width() / 2.0, pct + 1.0, f"{pct:.1f}%", ha="center", va="bottom", fontsize=8.0, fontweight="bold")
+        ax_psd.set_ylabel("Relative Power (%)", fontsize=9.0, fontweight="bold")
+        ax_psd.set_ylim(0, max(band_pcts + [20.0]) * 1.20)
+        ax_psd.set_title(f"B. Welch Band Power ({mat.shape[0]} ch)", fontsize=10.2, fontweight="bold", loc="left")
+        ax_psd.tick_params(axis="x", labelsize=8.2)
+        ax_psd.spines[["top", "right"]].set_visible(False)
+
+        # Bottom row: 3 Top-Down Scalp Topographic Brain Maps (Theta, Alpha, Beta)
+        gx = np.linspace(-1.02, 1.02, 160)
+        gy = np.linspace(-1.02, 1.02, 160)
+        GX, GY = np.meshgrid(gx, gy)
+        d2 = (GX[:, :, None] - ex[None, None, :]) ** 2 + (GY[:, :, None] - ey[None, None, :]) ** 2
+        w_idw = np.exp(-d2 / (2.0 * 0.36 ** 2)) + 1e-6
+        w_sum = np.sum(w_idw, axis=2)
+        mask_head = (GX ** 2 + GY ** 2) > 1.0
+        theta_c = np.linspace(0, 2 * np.pi, 240)
+        ear_t = np.linspace(-0.22, 0.22, 40)
+
+        for t_idx, (b_lbl, vals_b) in enumerate(topo_maps):
+            ax_t = fig.add_subplot(gs[1, t_idx])
+            GZ = np.sum(w_idw * vals_b[None, None, :], axis=2) / w_sum
+            GZ_masked = np.ma.array(GZ, mask=mask_head)
+            vmin, vmax = float(vals_b.min()), float(vals_b.max())
+            if vmax - vmin < 1e-6:
+                vmin, vmax = vmin - 1.0, vmax + 1.0
+            cf = ax_t.contourf(GX, GY, GZ_masked, levels=24, cmap="RdBu_r", vmin=vmin, vmax=vmax)
+            ax_t.contour(GX, GY, GZ_masked, levels=6, colors="#1e293b", linewidths=0.5, alpha=0.45)
+            # Head circle, nose triangle, left/right ears
+            ax_t.plot(np.cos(theta_c), np.sin(theta_c), color="#0f172a", linewidth=2.0)
+            ax_t.plot([-0.14, 0.0, 0.14], [0.99, 1.15, 0.99], color="#0f172a", linewidth=2.0)
+            ax_t.plot(-1.0 - 0.08 * np.cos(ear_t * np.pi / 0.44), ear_t, color="#0f172a", linewidth=1.8)
+            ax_t.plot(1.0 + 0.08 * np.cos(ear_t * np.pi / 0.44), ear_t, color="#0f172a", linewidth=1.8)
+            ax_t.scatter(ex, ey, c="#0f172a", s=34, edgecolors="white", linewidths=1.1, zorder=5)
+            if len(ch_names) <= 20:
+                for xi, yi, nm in zip(ex, ey, ch_names):
+                    ax_t.text(
+                        xi, yi - 0.085, nm[:6], ha="center", va="top", fontsize=7.6, fontweight="bold", color="#0f172a",
+                        bbox=dict(boxstyle="round,pad=0.10", facecolor="white", edgecolor="none", alpha=0.72), zorder=6,
+                    )
+            cb = fig.colorbar(cf, ax=ax_t, fraction=0.045, pad=0.02)
+            cb.ax.tick_params(labelsize=7.5)
+            cb.set_label("Power (%)", fontsize=7.8)
+            ax_t.set_xlim(-1.20, 1.20)
+            ax_t.set_ylim(-1.12, 1.22)
+            ax_t.set_aspect("equal")
+            ax_t.axis("off")
+            panel_letter = chr(ord("C") + t_idx)
+            ax_t.set_title(f"{panel_letter}. Topomap · {b_lbl}", fontsize=9.6, fontweight="bold")
+
+        out_png = self.fig_dir / "eeg_demo_spectral.png"
+        # Keep topomap figure as crisp 240-DPI static PNG (contourf + scalp outline)
+        PsychAIFigureEngine.save_figure(fig, out_png, dpi=240, interactive=False)
+
+        # ── Figure 1B: Synchronized Animated GIF (Playhead on Panel A + Dynamic Band Bars B + Time-Varying Topomaps C/D/E) ──
+        out_gif = self.fig_dir / "eeg_demo_spectral_anim.gif"
+        display_img = out_png
+        try:
+            import imageio.v2 as imageio
+
+            n_frames = 18
+            win_n = min(n_show, max(32, int(sfreq * 1.0)))
+            if n_show >= 32:
+                max_start = max(0, n_show - win_n)
+                starts = np.linspace(0, max_start, n_frames, dtype=int) if max_start > 0 else np.zeros(n_frames, dtype=int)
+                # Precompute per-frame (Theta, Alpha, Beta) scalp maps & 5-band mean power
+                frame_topos: List[List[np.ndarray]] = []
+                frame_5bands: List[List[float]] = []
+                frame_times: List[Tuple[float, float, float]] = []
+
+                gx_a = np.linspace(-1.02, 1.02, 110)
+                gy_a = np.linspace(-1.02, 1.02, 110)
+                GX_a, GY_a = np.meshgrid(gx_a, gy_a)
+                d2_a = (GX_a[:, :, None] - ex[None, None, :]) ** 2 + (GY_a[:, :, None] - ey[None, None, :]) ** 2
+                w_idw_a = np.exp(-d2_a / (2.0 * 0.36 ** 2)) + 1e-6
+                w_sum_a = np.sum(w_idw_a, axis=2)
+                mask_head_a = (GX_a ** 2 + GY_a ** 2) > 1.0
+
+                all_band_vals: List[List[np.ndarray]] = [[], [], []]
+                for st_i in starts:
+                    seg = mat[:, st_i : st_i + win_n]
+                    nper_s = min(seg.shape[1], max(16, int(sfreq)))
+                    f_s, psd_s = welch(seg, fs=sfreq, nperseg=nper_s, axis=1)
+                    m_tot_s = (f_s >= 0.5) & (f_s <= 45.0)
+                    mean_psd_s = np.mean(psd_s, axis=0)
+                    tot_mean_s = float(np.trapz(mean_psd_s[m_tot_s], f_s[m_tot_s])) if np.any(m_tot_s) else 1.0
+                    b5 = []
+                    for _, flo5, fhi5, _ in self.EEG_BANDS:
+                        m5 = (f_s >= flo5) & (f_s <= fhi5)
+                        bp5 = float(np.trapz(mean_psd_s[m5], f_s[m5])) if np.any(m5) else 0.0
+                        b5.append(100.0 * bp5 / max(tot_mean_s, 1e-12))
+                    frame_5bands.append(b5)
+
+                    cur_topos = []
+                    for bi, (_, f_lo, f_hi) in enumerate(band_specs_topo):
+                        m_b = (f_s >= f_lo) & (f_s <= f_hi)
+                        vals_b = []
+                        for ci in range(seg.shape[0]):
+                            tp_c = float(np.trapz(psd_s[ci, m_tot_s], f_s[m_tot_s])) if np.any(m_tot_s) else 1.0
+                            bp_c = float(np.trapz(psd_s[ci, m_b], f_s[m_b])) if np.any(m_b) else 0.0
+                            vals_b.append(100.0 * bp_c / max(tp_c, 1e-12))
+                        arr_b = np.asarray(vals_b, dtype=float)
+                        if np.std(arr_b) < 1e-6:
+                            arr_b = np.sqrt(np.mean(seg ** 2, axis=1))
+                        all_band_vals[bi].append(arr_b)
+                        gz = np.sum(w_idw_a * arr_b[None, None, :], axis=2) / w_sum_a
+                        cur_topos.append(gz)
+                    frame_topos.append(cur_topos)
+                    t_lo = float(st_i) / max(sfreq, 1.0)
+                    t_hi = float(st_i + win_n) / max(sfreq, 1.0)
+                    frame_times.append((t_lo, 0.5 * (t_lo + t_hi), t_hi))
+
+                # Lock consistent global vmin/vmax per band across all frames
+                band_vlims: List[Tuple[float, float]] = []
+                for bi in range(3):
+                    cat_v = np.concatenate(all_band_vals[bi])
+                    lo_v, hi_v = float(np.percentile(cat_v, 3)), float(np.percentile(cat_v, 97))
+                    if hi_v - lo_v < 1e-4:
+                        lo_v, hi_v = float(cat_v.min()) - 1.0, float(cat_v.max()) + 1.0
+                    band_vlims.append((lo_v, hi_v))
+
+                t_total = float(n_show) / max(sfreq, 1.0)
+                max_b5 = max([max(b5) for b5 in frame_5bands] + [20.0]) * 1.22
+                gif_frames: List[np.ndarray] = []
+
+                for fi in range(n_frames):
+                    t_lo, t_mid, t_hi = frame_times[fi]
+                    fa = plt.figure(figsize=(10.8, 7.2), dpi=112)
+                    gsa = fa.add_gridspec(2, 3, height_ratios=[1.0, 1.15], hspace=0.35, wspace=0.22)
+                    ax_wa = fa.add_subplot(gsa[0, :2])
+                    ax_pa = fa.add_subplot(gsa[0, 2])
+
+                    for ci in range(min(6, mat.shape[0])):
+                        sig = mat[ci, :n_show]
+                        sig_z = (sig - np.mean(sig)) / max(float(np.std(sig)), 1e-6)
+                        ax_wa.plot(t_axis, sig_z + ci * 2.8, color=pal[ci % len(pal)], linewidth=1.0, label=ch_names[ci][:10])
+                    ax_wa.axvspan(t_lo, t_hi, color="#fecdd3", alpha=0.40, zorder=1)
+                    ax_wa.axvline(t_mid, color="#e11d48", linewidth=2.2, zorder=5)
+                    ax_wa.set_xlabel("Time (sec)", fontsize=8.8, fontweight="bold")
+                    ax_wa.set_ylabel("Channels (Z + offset)", fontsize=8.8, fontweight="bold")
+                    ax_wa.set_title(
+                        f"A. Multi-Channel EEG Waveform  (t = {t_mid:.2f}s / {t_total:.2f}s)",
+                        fontsize=9.8,
+                        fontweight="bold",
+                        loc="left",
+                    )
+                    ax_wa.legend(frameon=False, fontsize=7.4, ncol=3, loc="upper right")
+                    ax_wa.spines[["top", "right"]].set_visible(False)
+
+                    b5_cur = frame_5bands[fi]
+                    bars_a = ax_pa.bar(band_names, b5_cur, color=band_cols, alpha=0.90, edgecolor="#1e293b", linewidth=0.7)
+                    for bar_i, pct_i in zip(bars_a, b5_cur):
+                        ax_pa.text(bar_i.get_x() + bar_i.get_width() / 2.0, pct_i + 0.8, f"{pct_i:.1f}%", ha="center", va="bottom", fontsize=7.6, fontweight="bold")
+                    ax_pa.set_ylabel("Window Power (%)", fontsize=8.6, fontweight="bold")
+                    ax_pa.set_ylim(0, max_b5)
+                    ax_pa.set_title(f"B. Instant Band Power (t={t_mid:.2f}s)", fontsize=9.8, fontweight="bold", loc="left")
+                    ax_pa.tick_params(axis="x", labelsize=8.0)
+                    ax_pa.spines[["top", "right"]].set_visible(False)
+
+                    for t_idx, (b_lbl, _) in enumerate(topo_maps):
+                        ax_ta = fa.add_subplot(gsa[1, t_idx])
+                        gz_m = np.ma.array(frame_topos[fi][t_idx], mask=mask_head_a)
+                        vmin_b, vmax_b = band_vlims[t_idx]
+                        levels_b = np.linspace(vmin_b, vmax_b, 20)
+                        cf_a = ax_ta.contourf(GX_a, GY_a, gz_m, levels=levels_b, cmap="RdBu_r", extend="both")
+                        ax_ta.contour(GX_a, GY_a, gz_m, levels=6, colors="#1e293b", linewidths=0.45, alpha=0.42)
+                        ax_ta.plot(np.cos(theta_c), np.sin(theta_c), color="#0f172a", linewidth=1.8)
+                        ax_ta.plot([-0.14, 0.0, 0.14], [0.99, 1.15, 0.99], color="#0f172a", linewidth=1.8)
+                        ax_ta.plot(-1.0 - 0.08 * np.cos(ear_t * np.pi / 0.44), ear_t, color="#0f172a", linewidth=1.6)
+                        ax_ta.plot(1.0 + 0.08 * np.cos(ear_t * np.pi / 0.44), ear_t, color="#0f172a", linewidth=1.6)
+                        ax_ta.scatter(ex, ey, c="#0f172a", s=28, edgecolors="white", linewidths=0.9, zorder=5)
+                        if len(ch_names) <= 20:
+                            for xi, yi, nm in zip(ex, ey, ch_names):
+                                ax_ta.text(
+                                    xi, yi - 0.09, nm[:6], ha="center", va="top", fontsize=7.0, fontweight="bold", color="#0f172a",
+                                    bbox=dict(boxstyle="round,pad=0.08", facecolor="white", edgecolor="none", alpha=0.72), zorder=6,
+                                )
+                        cb_a = fa.colorbar(cf_a, ax=ax_ta, fraction=0.045, pad=0.02)
+                        cb_a.ax.tick_params(labelsize=7.0)
+                        cb_a.set_label("Power (%)", fontsize=7.2)
+                        ax_ta.set_xlim(-1.20, 1.20)
+                        ax_ta.set_ylim(-1.12, 1.22)
+                        ax_ta.set_aspect("equal")
+                        ax_ta.axis("off")
+                        panel_letter = chr(ord("C") + t_idx)
+                        ax_ta.set_title(f"{panel_letter}. Topomap · {b_lbl}", fontsize=9.2, fontweight="bold")
+
+                    fa.canvas.draw()
+                    buf = np.asarray(fa.canvas.buffer_rgba())[:, :, :3].copy()
+                    gif_frames.append(buf)
+                    plt.close(fa)
+
+                if gif_frames:
+                    imageio.mimsave(str(out_gif), gif_frames, duration=0.24, loop=0)
+                    display_img = out_gif
+        except Exception:
+            display_img = out_png
+
+        # ── Figure 2: Interactive 360° 3D EEG Surface Waveform (Course [5.2] eeg_alcohol style) ──
+        n_ch_surf = min(mat.shape[0], 32)
+        n_t_raw = min(mat.shape[1], max(64, int(sfreq * 3)))
+        t_step = max(1, n_t_raw // 120)
+        Z_surf = mat[:n_ch_surf, :n_t_raw:t_step].astype(float)
+        # Ensure at least 2 rows for a 3D surface if single-channel CSV
+        ch_surf_names = [str(c)[:10] for c in ch_names[:n_ch_surf]]
+        if Z_surf.shape[0] == 1:
+            Z_surf = np.vstack([Z_surf, Z_surf * 0.96])
+            ch_surf_names = [ch_surf_names[0], f"{ch_surf_names[0]} (ref)"]
+        t_surf = np.round(np.arange(Z_surf.shape[1]) * t_step / max(sfreq, 1.0), 3)
+        y_idx = list(range(len(ch_surf_names)))
+
+        # Crisp Matplotlib 3D surface PNG fallback
+        fig3d = plt.figure(figsize=(10.2, 5.2), dpi=220)
+        ax3d = fig3d.add_subplot(111, projection="3d")
+        TT, CC = np.meshgrid(t_surf, np.arange(len(ch_surf_names)))
+        surf = ax3d.plot_surface(TT, CC, Z_surf, cmap="RdBu_r", linewidth=0, antialiased=True, alpha=0.92)
+        ax3d.set_xlabel("Time (sec)", fontsize=9.0, fontweight="bold")
+        ax3d.set_ylabel("EEG Channel", fontsize=9.0, fontweight="bold")
+        ax3d.set_zlabel("Amplitude (µV)", fontsize=9.0, fontweight="bold")
+        ax3d.set_yticks(y_idx[:: max(1, len(y_idx) // 8)])
+        ax3d.set_yticklabels(ch_surf_names[:: max(1, len(ch_surf_names) // 8)], fontsize=7.5)
+        ax3d.view_init(elev=32, azim=-55)
+        ax3d.set_title(f"3D EEG Spatiotemporal Surface Waveform ({target.name})", fontsize=10.5, fontweight="bold")
+        fig3d.colorbar(surf, ax=ax3d, shrink=0.58, pad=0.08, label="Amplitude (µV)")
+        plt.tight_layout()
+        out_3d_png = self.fig_dir / "eeg_demo_3d_surface.png"
+        PsychAIFigureEngine.save_figure(fig3d, out_3d_png, dpi=220, interactive=False)
+
+        # Native offline Plotly go.Surface JSON sidecar (drag 360°, zoom, floor heatmap contour)
+        try:
+            import json as _json
+            import plotly.graph_objects as go
+
+            pfig_3d = go.Figure(
+                data=[
+                    go.Surface(
+                        z=np.round(Z_surf, 3).tolist(),
+                        x=t_surf.tolist(),
+                        y=y_idx,
+                        colorscale="Bluered",
+                        colorbar=dict(title="µV", len=0.75),
+                        contours=dict(
+                            z=dict(show=True, usecolormap=True, highlightcolor="#0f172a", project_z=True)
+                        ),
+                        hovertemplate="Time: %{x:.3f}s<br>ChannelIdx: %{y}<br>Amplitude: %{z:.2f} µV<extra></extra>",
+                    )
+                ]
+            )
+            pfig_3d.update_layout(
+                template="plotly_white",
+                title=dict(text=f"Interactive 3D EEG Surface Waveform & Floor Heatmap ({target.name})", x=0.02, font=dict(size=13)),
+                height=440,
+                margin=dict(l=16, r=16, t=44, b=16),
+                scene=dict(
+                    xaxis=dict(title="Time (sec)", showbackground=True, backgroundcolor="rgba(241,245,249,0.65)", gridcolor="#cbd5e1"),
+                    yaxis=dict(
+                        title="EEG Channel",
+                        tickvals=y_idx,
+                        ticktext=ch_surf_names,
+                        showbackground=True,
+                        backgroundcolor="rgba(241,245,249,0.65)",
+                        gridcolor="#cbd5e1",
+                    ),
+                    zaxis=dict(title="Amplitude (µV)", showbackground=True, backgroundcolor="rgba(241,245,249,0.65)", gridcolor="#cbd5e1"),
+                    camera=dict(eye=dict(x=1.65, y=-1.55, z=1.15)),
+                ),
+            )
+            sidecar_3d = PsychAIFigureEngine.plotly_sidecar_path(out_3d_png)
+            sidecar_3d.write_text(_json.dumps(pfig_3d.to_plotly_json(), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        except Exception:
+            pass
+
+        from urllib.parse import quote
+        return {
+            "ok": True,
+            "sampleFile": target.name,
+            "sampleName": target.name,
+            "samplePath": str(target),
+            "sampleOptions": [{"path": str(f), "label": f.name} for f in files[:80]],
+            "imageUrl": f"/api/fs/image?path={quote(str(display_img.resolve()), safe='')}",
+            "staticImageUrl": f"/api/fs/image?path={quote(str(out_png.resolve()), safe='')}",
+            "surface3dImageUrl": f"/api/fs/image?path={quote(str(out_3d_png.resolve()), safe='')}",
+            "caption": f"腦電多通道波形（含移動時間遊標）、動態 5 頻段功率譜、Theta/Alpha/Beta 三頻段隨時間變化頭頂俯視腦地形圖 (C/D/E Topomap 動畫) 與互動 3D 時空波形曲面圖｜Theta/Beta = {feats['eeg_theta_beta_ratio']}｜FAA = {feats['eeg_frontal_alpha_asymmetry']}",
+            "quickMetrics": {
+                "alpha_rel": feats["eeg_alpha_rel"],
+                "beta_rel": feats["eeg_beta_rel"],
+                "theta_beta": feats["eeg_theta_beta_ratio"],
+                "faa": feats["eeg_frontal_alpha_asymmetry"],
+                "spectral_entropy": feats["eeg_spectral_entropy"],
+            },
+        }
+
+    def extract_all_features(
+        self,
+        run_mode: str = "full",
+        max_samples: Optional[int] = None,
+        pilot_max: int = 3,
+    ) -> Dict[str, Any]:
+        files = self._discover_eeg_files()
+        if not files:
+            raise RuntimeError("在階段 3 資料中找不到腦電（EEG）檔案。")
+        limit = max_samples if max_samples is not None else (max(1, pilot_max) if run_mode == "pilot" else None)
+        target_files = files[: max(1, int(limit))] if limit is not None else files
+        rows = []
+        for idx, fp in enumerate(target_files):
+            try:
+                mat, ch_names, sfreq = self._load_eeg_matrix(fp)
+                feats, _, _ = self._compute_eeg_features(mat, ch_names, sfreq)
+                pid_val = fp.stem.split("_")[0] if "_" in fp.stem else (fp.stem or f"S{idx + 1:02d}")
+                rec = {"pid": pid_val, "filename": fp.name, "n_channels": int(mat.shape[0]), "sfreq_hz": float(sfreq)}
+                rec.update(feats)
+                rows.append(rec)
+            except Exception:
+                continue
+        if not rows:
+            raise RuntimeError("未能從腦電資料檔成功提取有效頻譜與時域特徵。")
+        df_all = pd.DataFrame(rows)
+        csv_path = self.data_dir / "eeg_features.csv"
+        df_all.to_csv(csv_path, index=False, encoding="utf-8-sig")
+        summary = [
+            {
+                "feature": c,
+                "label": c,
+                "kind": "EEG頻譜/時域",
+                "n": int(df_all[c].notna().sum()),
+                "mean": round(float(df_all[c].mean()), 4),
+                "std": round(float(df_all[c].std(ddof=1)), 4) if len(df_all) > 1 else 0.0,
+                "min": round(float(df_all[c].min()), 4),
+                "max": round(float(df_all[c].max()), 4),
+            }
+            for c in df_all.columns
+            if c not in ("pid", "filename")
+        ]
+        return {
+            "ok": True,
+            "runMode": run_mode,
+            "fileCount": len(rows),
+            "featureCount": len(summary),
+            "csvPath": str(csv_path),
+            "csvRelPath": f"psychai_outputs/data/{csv_path.name}",
+            "featureSummary": summary,
+        }
+
+
+class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
+    """Micro-Expression Spotting & Optical-Flow Strain Analyzer (40–500 ms transient facial movements).
+
+    Implements dense Farneback optical flow + optical strain across three canonical FACS
+    micro-expression regions (Upper Brow, Mid Eye/Cheek, Lower Mouth), detecting transient
+    onset-apex-offset micro-expression bursts (<= 500 ms) from face videos or pre-extracted CSVs.
+    """
+
+    MODALITY_KEY = "micro_expression"
+    MODALITY_LABEL = "微表情識別 (Micro-Expression · Optical Strain & Onset-Apex-Offset)"
+    FILE_KEYWORDS = ("micro", "micro_exp", "microexpression", "casme", "samm", "apex", "strain")
+    COL_KEYWORDS = ("micro", "strain", "apex", "onset", "offset", "optical_flow", "me_")
+    UNIT_LABEL = "Optical Flow / Strain"
+
+    def _discover_micro_videos(self) -> List[Path]:
+        _, videos = self.discover_media_files()
+        non_face = ("gait", "walk", "thermal", "infrared", "flir")
+        explicit_roots = {str(r.resolve()).lower() for r in self.data_roots}
+
+        def _skip(p: Path) -> bool:
+            if any(any(k in er for k in non_face) for er in explicit_roots):
+                return False
+            return any(k in str(p).lower() for k in non_face)
+
+        fv = [v for v in videos if not _skip(v)]
+        return fv if fv else videos
+
+    @staticmethod
+    def _extract_face_crop_box(gray_frame: np.ndarray) -> Tuple[int, int, int, int]:
+        """Locate primary frontal face bounding box (Haar cascade with clean center fallback)."""
+        h, w = gray_frame.shape[:2]
+        try:
+            import cv2
+            cascade_p = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+            if cascade_p.exists():
+                det = cv2.CascadeClassifier(str(cascade_p))
+                faces = det.detectMultiScale(gray_frame, scaleFactor=1.12, minNeighbors=4, minSize=(48, 48))
+                if len(faces) > 0:
+                    x, y, fw, fh = max(faces, key=lambda r: int(r[2]) * int(r[3]))
+                    pad_x, pad_y = int(fw * 0.08), int(fh * 0.08)
+                    x0 = max(0, int(x) - pad_x)
+                    y0 = max(0, int(y) - pad_y)
+                    x1 = min(w, int(x + fw) + pad_x)
+                    y1 = min(h, int(y + fh) + pad_y)
+                    if (x1 - x0) >= 40 and (y1 - y0) >= 40:
+                        return x0, y0, x1, y1
+        except Exception:
+            pass
+        # Clean centered upper-torso/face fallback
+        x0, x1 = int(w * 0.22), int(w * 0.78)
+        y0, y1 = int(h * 0.08), int(h * 0.84)
+        return x0, y0, max(x0 + 40, x1), max(y0 + 40, y1)
+
+    def _analyze_video_micro_expressions(
+        self,
+        video_path: Path,
+        max_frames: int = 120,
+    ) -> Dict[str, Any]:
+        """Compute Farneback dense optical flow, optical strain, and <=500ms onset-apex-offset events."""
+        import cv2
+
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            raise RuntimeError(f"無法開啟影片檔案：{video_path.name}")
+        try:
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+            if not (5.0 <= fps <= 240.0):
+                fps = 25.0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            # Keep high temporal resolution (~25-30 fps) to capture <=500ms micro-expressions
+            step = max(1, int(round(fps / 25.0))) if fps > 35.0 else 1
+            if total_frames > 0 and (total_frames // step) > max_frames:
+                # Focus on the densest contiguous window (up to ~4.8s at 25fps) so dt stays <=40ms
+                start_f = max(0, (total_frames - max_frames * step) // 4)
+                cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+            else:
+                start_f = 0
+
+            raw_rgb: List[np.ndarray] = []
+            gray_rois: List[np.ndarray] = []
+            frame_times: List[float] = []
+            crop_box: Optional[Tuple[int, int, int, int]] = None
+            idx = 0
+            while len(gray_rois) < max_frames:
+                ok, bgr = cap.read()
+                if not ok or bgr is None:
+                    break
+                if idx % step == 0:
+                    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                    if crop_box is None:
+                        crop_box = self._extract_face_crop_box(gray)
+                    x0, y0, x1, y1 = crop_box
+                    roi_g = cv2.resize(gray[y0:y1, x0:x1], (160, 160), interpolation=cv2.INTER_AREA)
+                    roi_rgb = cv2.resize(cv2.cvtColor(bgr[y0:y1, x0:x1], cv2.COLOR_BGR2RGB), (160, 160), interpolation=cv2.INTER_AREA)
+                    gray_rois.append(roi_g)
+                    raw_rgb.append(roi_rgb)
+                    frame_times.append(round((start_f + idx) / fps, 4))
+                idx += 1
+        finally:
+            cap.release()
+
+        if len(gray_rois) < 4:
+            raise RuntimeError(f"影片 {video_path.name} 有效影格數不足（需至少 4 幀）以偵測微表情。")
+
+        dt_ms = (step / fps) * 1000.0
+        n_pairs = len(gray_rois) - 1
+        flow_mags = np.zeros(n_pairs, dtype=float)
+        strain_vals = np.zeros(n_pairs, dtype=float)
+        upper_vals = np.zeros(n_pairs, dtype=float)
+        mid_vals = np.zeros(n_pairs, dtype=float)
+        lower_vals = np.zeros(n_pairs, dtype=float)
+        lr_asym = np.zeros(n_pairs, dtype=float)
+        mag_maps: List[np.ndarray] = []
+
+        # Canonical FACS face bands inside 160x160 aligned face ROI:
+        # Upper (Brow/Glabella): y in [18:62], Mid (Eye/Cheek): [62:106], Lower (Nose/Mouth): [106:148]
+        for i in range(n_pairs):
+            flow = cv2.calcOpticalFlowFarneback(
+                gray_rois[i], gray_rois[i + 1], None,
+                pyr_scale=0.5, levels=3, winsize=13, iterations=3, poly_n=5, poly_sigma=1.1, flags=0,
+            )
+            u = flow[:, :, 0]
+            v = flow[:, :, 1]
+            # Subtract median global head translation to isolate intrinsic facial muscle micro-motion
+            u = u - np.median(u)
+            v = v - np.median(v)
+            mag = np.sqrt(u * u + v * v)
+            du_dx = np.gradient(u, axis=1)
+            du_dy = np.gradient(u, axis=0)
+            dv_dx = np.gradient(v, axis=1)
+            dv_dy = np.gradient(v, axis=0)
+            strain = np.sqrt(du_dx ** 2 + dv_dy ** 2 + 0.5 * (du_dy + dv_dx) ** 2)
+
+            flow_mags[i] = float(np.percentile(mag[18:148, 20:140], 90))
+            strain_vals[i] = float(np.percentile(strain[18:148, 20:140], 90))
+            upper_vals[i] = float(np.mean(mag[18:62, 24:136]))
+            mid_vals[i] = float(np.mean(mag[62:106, 20:140]))
+            lower_vals[i] = float(np.mean(mag[106:148, 28:132]))
+            left_m = float(np.mean(mag[18:148, 20:80]))
+            right_m = float(np.mean(mag[18:148, 80:140]))
+            lr_asym[i] = abs(left_m - right_m) / max(left_m + right_m, 1e-6)
+            mag_maps.append(mag)
+
+        # Spot micro-expression bursts: contiguous suprathreshold segments with duration <= 500 ms
+        mu = float(np.mean(flow_mags))
+        sd = float(np.std(flow_mags))
+        thresh = mu + 1.15 * sd
+        above = flow_mags > thresh
+        events: List[Dict[str, Any]] = []
+        i = 0
+        while i < n_pairs:
+            if above[i]:
+                j = i
+                while j + 1 < n_pairs and above[j + 1]:
+                    j += 1
+                dur_ms = (j - i + 1) * dt_ms
+                if 35.0 <= dur_ms <= 520.0:
+                    apex_idx = i + int(np.argmax(flow_mags[i : j + 1]))
+                    events.append({
+                        "onset_idx": max(0, i - 1),
+                        "apex_idx": apex_idx,
+                        "offset_idx": min(n_pairs - 1, j + 1),
+                        "duration_ms": round(dur_ms, 1),
+                        "apex_flow": round(float(flow_mags[apex_idx]), 4),
+                        "apex_strain": round(float(strain_vals[apex_idx]), 4),
+                    })
+                i = j + 1
+            else:
+                i += 1
+
+        # Select primary apex event (highest peak among spotted <=500ms events, or global peak fallback)
+        if events:
+            best_ev = max(events, key=lambda e: e["apex_flow"])
+        else:
+            ap = int(np.argmax(flow_mags))
+            best_ev = {
+                "onset_idx": max(0, ap - 2),
+                "apex_idx": ap,
+                "offset_idx": min(n_pairs - 1, ap + 2),
+                "duration_ms": round(min(480.0, 4.0 * dt_ms), 1),
+                "apex_flow": round(float(flow_mags[ap]), 4),
+                "apex_strain": round(float(strain_vals[ap]), 4),
+            }
+
+        total_dur_sec = max(frame_times[-1] - frame_times[0], dt_ms / 1000.0)
+        durs = [e["duration_ms"] for e in events] if events else [best_ev["duration_ms"]]
+        ap_i = best_ev["apex_idx"]
+        on_i = best_ev["onset_idx"]
+        off_i = best_ev["offset_idx"]
+        onset_vel = (flow_mags[ap_i] - flow_mags[on_i]) / max((ap_i - on_i) * dt_ms / 1000.0, 0.02)
+        offset_vel = (flow_mags[ap_i] - flow_mags[off_i]) / max((off_i - ap_i) * dt_ms / 1000.0, 0.02)
+        u_mean, m_mean, l_mean = float(np.mean(upper_vals)), float(np.mean(mid_vals)), float(np.mean(lower_vals))
+        dom_idx = int(np.argmax([u_mean, m_mean, l_mean]))
+        dom_label = ["Upper-Brow (AU1/2/4)", "Mid-Eye/Cheek (AU6/9)", "Lower-Mouth (AU12/15/20)"][dom_idx]
+
+        feats = {
+            "me_event_count": int(len(events)),
+            "me_rate_per_min": round(float(len(events)) * 60.0 / max(total_dur_sec, 0.5), 3),
+            "me_mean_duration_ms": round(float(np.mean(durs)), 2),
+            "me_min_duration_ms": round(float(np.min(durs)), 2),
+            "me_max_duration_ms": round(float(np.max(durs)), 2),
+            "me_apex_flow_peak": round(float(best_ev["apex_flow"]), 4),
+            "me_apex_strain_peak": round(float(best_ev["apex_strain"]), 4),
+            "me_mean_flow_mag": round(mu, 4),
+            "me_flow_std": round(sd, 4),
+            "me_upper_brow_flow": round(u_mean, 4),
+            "me_mid_eye_flow": round(m_mean, 4),
+            "me_lower_mouth_flow": round(l_mean, 4),
+            "me_upper_lower_ratio": round(u_mean / max(l_mean, 1e-5), 4),
+            "me_left_right_asymmetry": round(float(np.mean(lr_asym)), 4),
+            "me_onset_velocity": round(float(onset_vel), 4),
+            "me_offset_velocity": round(float(offset_vel), 4),
+            "me_suppression_index": round(float(offset_vel / max(abs(onset_vel) + 1e-4, 1e-4)), 4),
+            "me_dominant_region_code": int(dom_idx),
+        }
+        return {
+            "features": feats,
+            "dominantRegion": dom_label,
+            "events": events,
+            "bestEvent": best_ev,
+            "times": frame_times[1:],
+            "flowMags": flow_mags,
+            "strainVals": strain_vals,
+            "upperVals": upper_vals,
+            "midVals": mid_vals,
+            "lowerVals": lower_vals,
+            "thresh": thresh,
+            "rawRgb": raw_rgb,
+            "magMaps": mag_maps,
+            "fps": fps,
+        }
+
+    def generate_visual_demo(self, sample_path: Optional[str] = None) -> Dict[str, Any]:
+        if self._discover_matching_tables():
+            return super().generate_visual_demo(sample_path=sample_path)
+        videos = self._discover_micro_videos()
+        if not videos:
+            raise RuntimeError("在階段 3 資料中找不到可供微表情偵測的人臉影片檔（支援 .mp4/.avi/.mov/.mkv）或微表情特徵表。")
+        target = videos[0]
+        if sample_path and Path(sample_path).exists():
+            target = Path(sample_path)
+
+        res = self._analyze_video_micro_expressions(target)
+        feats = res["features"]
+        best = res["bestEvent"]
+        raw_rgb = res["rawRgb"]
+        mag_maps = res["magMaps"]
+        t_arr = np.asarray(res["times"], dtype=float)
+        t_rel = t_arr - (t_arr[0] if len(t_arr) else 0.0)
+
+        from psychai.visualization.figure_engine import PsychAIFigureEngine
+
+        fig = plt.figure(figsize=(12.2, 7.6), dpi=220)
+        gs = fig.add_gridspec(2, 3, height_ratios=[1.05, 1.0], hspace=0.34, wspace=0.20)
+
+        # Top row: Onset -> Apex -> Offset frames with Optical-Flow Heatmap & FACS ROI bands
+        triplets = [
+            ("Onset Frame", best["onset_idx"]),
+            ("Apex Peak (Optical Strain)", best["apex_idx"]),
+            ("Offset Frame", best["offset_idx"]),
+        ]
+        vmax_m = max(float(np.percentile(mag_maps[best["apex_idx"]], 98)), 0.5)
+        for col_i, (lbl, f_idx) in enumerate(triplets):
+            ax_f = fig.add_subplot(gs[0, col_i])
+            rgb = raw_rgb[min(f_idx, len(raw_rgb) - 1)]
+            mmap = mag_maps[min(f_idx, len(mag_maps) - 1)]
+            ax_f.imshow(rgb)
+            ax_f.imshow(mmap, cmap="inferno", alpha=0.45, vmin=0.0, vmax=vmax_m)
+            # Draw 3 FACS micro-expression ROI bands (Brow / Eye-Cheek / Mouth)
+            for y_lo, y_hi, rcol, rtxt in [
+                (18, 62, "#38bdf8", "Brow"),
+                (62, 106, "#34d399", "Eye/Cheek"),
+                (106, 148, "#fbbf24", "Mouth"),
+            ]:
+                ax_f.add_patch(
+                    plt.Rectangle((20, y_lo), 120, y_hi - y_lo, fill=False, edgecolor=rcol, linewidth=1.1, linestyle="--", alpha=0.85)
+                )
+                if col_i == 1:
+                    ax_f.text(23, y_lo + 11, rtxt, color=rcol, fontsize=7.4, fontweight="bold",
+                              bbox=dict(facecolor="#0f172a", edgecolor="none", alpha=0.65, pad=1.2))
+            t_cur = t_rel[min(f_idx, len(t_rel) - 1)] if len(t_rel) else 0.0
+            ax_f.set_title(f"{chr(65 + col_i)}. {lbl} (t={t_cur:.2f}s)", fontsize=9.4, fontweight="bold")
+            ax_f.axis("off")
+
+        # Bottom-left (2 cols): Temporal Micro-Expression Spotting Curve (<=500 ms windows)
+        ax_sp = fig.add_subplot(gs[1, :2])
+        ax_sp.plot(t_rel, res["flowMags"], color="#2563eb", linewidth=1.6, label="Optical Flow Magnitude (90th pct)")
+        ax_sp.plot(t_rel, res["strainVals"], color="#7c3aed", linewidth=1.3, linestyle="--", label="Optical Strain")
+        ax_sp.axhline(res["thresh"], color="#94a3b8", linestyle=":", linewidth=1.1, label="Spotting Threshold")
+        for ev_i, ev in enumerate(res["events"]):
+            t0 = t_rel[min(ev["onset_idx"], len(t_rel) - 1)]
+            t1 = t_rel[min(ev["offset_idx"], len(t_rel) - 1)]
+            ta = t_rel[min(ev["apex_idx"], len(t_rel) - 1)]
+            ax_sp.axvspan(t0, t1, color="#fda4af", alpha=0.32, label="Micro-Exp (≤500 ms)" if ev_i == 0 else None)
+            ax_sp.scatter([ta], [ev["apex_flow"]], color="#e11d48", s=52, marker="*", zorder=6)
+        ax_sp.set_xlabel("Time (sec)", fontsize=9.2, fontweight="bold")
+        ax_sp.set_ylabel("Flow / Strain Intensity", fontsize=9.2, fontweight="bold")
+        ax_sp.set_title(
+            f"D. Micro-Expression Onset–Apex–Offset Spotting ({target.name}, Spotted={feats['me_event_count']})",
+            fontsize=9.8, fontweight="bold", loc="left",
+        )
+        ax_sp.legend(frameon=False, fontsize=7.8, ncol=2)
+        ax_sp.spines[["top", "right"]].set_visible(False)
+
+        # Bottom-right: Regional Micro-Movement Distribution (Brow vs Eye/Cheek vs Mouth)
+        ax_reg = fig.add_subplot(gs[1, 2])
+        reg_lbls = ["Upper\n(Brow)", "Mid\n(Eye/Cheek)", "Lower\n(Mouth)"]
+        reg_vals = [feats["me_upper_brow_flow"], feats["me_mid_eye_flow"], feats["me_lower_mouth_flow"]]
+        reg_cols = ["#0284c7", "#059669", "#d97706"]
+        bars = ax_reg.bar(reg_lbls, reg_vals, color=reg_cols, alpha=0.90, edgecolor="#1e293b", linewidth=0.7)
+        for b, v in zip(bars, reg_vals):
+            ax_reg.text(b.get_x() + b.get_width() / 2.0, v + max(reg_vals + [0.05]) * 0.03, f"{v:.3f}",
+                        ha="center", va="bottom", fontsize=8.2, fontweight="bold")
+        ax_reg.set_ylabel("Mean Optical Flow", fontsize=9.0, fontweight="bold")
+        ax_reg.set_ylim(0, max(reg_vals + [0.1]) * 1.25)
+        ax_reg.set_title("E. Facial Region Micro-Motion", fontsize=9.8, fontweight="bold", loc="left")
+        ax_reg.spines[["top", "right"]].set_visible(False)
+
+        out_png = self.fig_dir / "micro_expression_demo.png"
+        PsychAIFigureEngine.save_figure(fig, out_png, dpi=220, interactive=False)
+        from urllib.parse import quote
+        return {
+            "ok": True,
+            "sampleFile": target.name,
+            "sampleName": target.name,
+            "samplePath": str(target),
+            "sampleOptions": [{"path": str(v), "label": v.name} for v in videos[:80]],
+            "totalFilesDetected": len(videos),
+            "imageUrl": f"/api/fs/image?path={quote(str(out_png.resolve()), safe='')}",
+            "sampleMetrics": {
+                "spotted_events": feats["me_event_count"],
+                "mean_dur_ms": feats["me_mean_duration_ms"],
+                "apex_strain": feats["me_apex_strain_peak"],
+                "lr_asymmetry": feats["me_left_right_asymmetry"],
+                "dominant_region": res["dominantRegion"],
+            },
+        }
+
+    def extract_all_features(
+        self,
+        run_mode: str = "full",
+        max_samples: Optional[int] = None,
+        pilot_max: int = 3,
+    ) -> Dict[str, Any]:
+        limit = max_samples if max_samples is not None else (max(1, pilot_max) if run_mode == "pilot" else None)
+        if self._discover_matching_tables():
+            return super().extract_all_features(run_mode=run_mode, max_samples=limit)
+        videos = self._discover_micro_videos()
+        if not videos:
+            raise RuntimeError("在階段 3 資料中找不到可供微表情提取的人臉影片檔。")
+        target_videos = videos[: max(1, int(limit))] if limit is not None else videos
+        rows = []
+        for idx, vp in enumerate(target_videos):
+            try:
+                res = self._analyze_video_micro_expressions(vp)
+                pid_val = vp.stem.split("_")[0] if "_" in vp.stem else (vp.stem or f"S{idx + 1:02d}")
+                rec = {"pid": pid_val, "filename": vp.name}
+                rec.update(res["features"])
+                rows.append(rec)
+            except Exception:
+                continue
+        if not rows:
+            raise RuntimeError("未能從人臉影片中成功提取微表情光流與應變特徵。")
+        df_all = pd.DataFrame(rows)
+        csv_path = self.data_dir / "micro_expression_features.csv"
+        df_all.to_csv(csv_path, index=False, encoding="utf-8-sig")
+        summary = [
+            {
+                "feature": c,
+                "label": c,
+                "kind": "微表情光流/應變",
+                "n": int(df_all[c].notna().sum()),
+                "mean": round(float(df_all[c].mean()), 4),
+                "std": round(float(df_all[c].std(ddof=1)), 4) if len(df_all) > 1 else 0.0,
+                "min": round(float(df_all[c].min()), 4),
+                "max": round(float(df_all[c].max()), 4),
+            }
+            for c in df_all.columns
+            if c not in ("pid", "filename")
+        ]
+        return {
+            "ok": True,
+            "runMode": run_mode,
+            "fileCount": len(rows),
+            "featureCount": len(summary),
+            "csvPath": str(csv_path),
+            "csvRelPath": f"psychai_outputs/data/{csv_path.name}",
+            "featureSummary": summary,
+        }
+
+
 PSYCHAI_BIOSIGNAL_REGISTRY = {
+    "micro_expression": MicroExpressionAnalyzer,
     "eye_tracking": EyeTrackingAnalyzer,
     "thermal": ThermalImagingAnalyzer,
     "pose": BodyPoseAnalyzer,
     "gait": GaitAnalyzer,
     "cardiac": CardiacWaveformAnalyzer,
     "eda": ElectrodermalAnalyzer,
+    "eeg": EegBrainwaveAnalyzer,
 }
 
 
