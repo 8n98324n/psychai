@@ -95,6 +95,22 @@ class OpenSmileSpeechAnalyzer(BaseModalityAnalyzer):
                     if rp not in seen:
                         seen.add(rp)
                         found.append(p)
+        # Prioritize pure audio files & speech/video_audio folders ahead of silent gait/thermal videos
+        pure_audio_exts = {".wav", ".mp3", ".flac", ".m4a", ".ogg"}
+        speech_hints = ("audio", "speech", "voice", "sound", "wav", "crema", "ravdess", "video_audio")
+        silent_hints = ("gait", "walk", "thermal", "infrared", "flir", "skeleton")
+
+        def _priority(p: Path) -> Tuple[int, str]:
+            low = str(p).lower()
+            if p.suffix.lower() in pure_audio_exts:
+                return (0, low)
+            if any(h in low for h in speech_hints) and not any(s in low for s in silent_hints):
+                return (1, low)
+            if any(s in low for s in silent_hints):
+                return (3, low)
+            return (2, low)
+
+        found.sort(key=_priority)
         return found
 
     @staticmethod
@@ -151,7 +167,7 @@ class OpenSmileSpeechAnalyzer(BaseModalityAnalyzer):
             raise RuntimeError("找不到音訊／影片檔（.wav / .mp3 / .mp4），請先於階段 3 連結資料夾。")
         cands = ([Path(sample_path)] if (sample_path and Path(sample_path).exists()) else []) + files
         target, y, sr, feats = None, None, 16000, {}
-        for cand in cands[:40]:
+        for cand in cands[:120]:
             wav_p = self._to_temp_wav(cand, max_sec=25.0)
             if wav_p is None:
                 continue
