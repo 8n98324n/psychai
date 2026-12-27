@@ -1,0 +1,66 @@
+{
+  "version": "2026-12",
+  "updatedAt": "2026-12-24",
+  "currency": "USD",
+  "usdToCny": 7.25,
+  "note": "依各官方 API 定價表（每百萬 Token，USD）整理；CLI 訂閱制、本地開源模型與本機 Python/R (psychai) 皆為 $0.00。",
+  "localTools": {
+    "psychai_stats": { "name": "psychai 統計方法 (Python/scipy/statsmodels)", "usd": 0.0, "note": "本機確定性計算 $0.00" },
+    "psychai_unimodal": { "name": "psychai 單模態特徵提取 (MediaPipe/openSMILE/librosa/rPPG)", "usd": 0.0, "note": "本機確定性特徵提取 $0.00" },
+    "psychai_multimodal_fusion": { "name": "psychai 多模態特徵融合 (Early/Late/PCA)", "usd": 0.0, "note": "本機特徵融合 $0.00" },
+    "psychai_ml": { "name": "psychai 機器學習 (scikit-learn/XGBoost/PyTorch)", "usd": 0.0, "note": "本機 / SSH GPU 訓練 $0.00" },
+    "psychai_psychometrics": { "name": "psychai 心理測量 (EFA/CFA/IRT/Network)", "usd": 0.0, "note": "本機 Python / R $0.00" },
+    "psychai_plot": { "name": "matplotlib / seaborn 300-DPI 渲染", "usd": 0.0, "note": "純 Python 繪圖 $0.00" },
+    "academic_apis": { "name": "OpenAlex / Crossref / Semantic Scholar / PubMed / OSF", "usd": 0.0, "note": "公開學術檢索 API $0.00" }
+  },
+  "modelPatterns": [
+    { "match": "gemini-3.8-flash|gemini-3.6-flash|gemini-3-flash", "provider": "gemini", "label": "Gemini 3.x Flash", "in": 0.75, "out": 3.75, "cachedIn": 0.19, "source": "https://ai.google.dev/gemini-api/docs/pricing" },
+    { "match": "gemini-3.1-pro|gemini-3-pro", "provider": "gemini", "label": "Gemini 3.x Pro", "in": 2.00, "out": 12.00, "cachedIn": 0.50, "source": "https://ai.google.dev/gemini-api/docs/pricing" },
+    { "match": "gemini-2.5-pro", "provider": "gemini", "label": "Gemini 2.5 Pro", "in": 1.25, "out": 10.00, "cachedIn": 0.31, "source": "https://ai.google.dev/gemini-api/docs/pricing" },
+    { "match": "gemini-2.5-flash-lite|gemini-2.0-flash-lite", "provider": "gemini", "label": "Gemini Flash-Lite", "in": 0.10, "out": 0.40, "cachedIn": 0.025, "source": "https://ai.google.dev/gemini-api/docs/pricing" },
+    { "match": "gemini-2.5-flash|gemini-2.0-flash", "provider": "gemini", "label": "Gemini 2.5 Flash", "in": 0.30, "out": 2.50, "cachedIn": 0.075, "source": "https://ai.google.dev/gemini-api/docs/pricing" },
+
+    { "match": "gpt-5-nano", "provider": "openai", "label": "OpenAI GPT-5 Nano", "in": 0.05, "out": 0.40, "cachedIn": 0.025, "source": "https://openai.com/api/pricing/" },
+    { "match": "gpt-5-mini", "provider": "openai", "label": "OpenAI GPT-5 Mini", "in": 0.25, "out": 2.00, "cachedIn": 0.125, "source": "https://openai.com/api/pricing/" },
+    { "match": "gpt-5(\\.\\d)?", "provider": "openai", "label": "OpenAI GPT-5 Flagship", "in": 1.50, "out": 12.00, "cachedIn": 0.375, "source": "https://openai.com/api/pricing/" },
+    { "match": "o3-pro", "provider": "openai", "label": "OpenAI o3-pro", "in": 20.00, "out": 80.00, "cachedIn": 10.00, "source": "https://openai.com/api/pricing/" },
+    { "match": "o3-mini", "provider": "openai", "label": "OpenAI o3-mini", "in": 1.10, "out": 4.40, "cachedIn": 0.55, "source": "https://openai.com/api/pricing/" },
+    { "match": "o4-mini", "provider": "openai", "label": "OpenAI o4-mini", "in": 0.55, "out": 2.20, "cachedIn": 0.14, "source": "https://openai.com/api/pricing/" },
+    { "match": "\\bo3\\b", "provider": "openai", "label": "OpenAI o3", "in": 2.00, "out": 8.00, "cachedIn": 0.50, "source": "https://openai.com/api/pricing/" },
+    { "match": "gpt-4\\.1-nano", "provider": "openai", "label": "OpenAI GPT-4.1 Nano", "in": 0.10, "out": 0.40, "cachedIn": 0.025, "source": "https://openai.com/api/pricing/" },
+    { "match": "gpt-4\\.1-mini", "provider": "openai", "label": "OpenAI GPT-4.1 Mini", "in": 0.40, "out": 1.60, "cachedIn": 0.10, "source": "https://openai.com/api/pricing/" },
+    { "match": "gpt-4\\.1", "provider": "openai", "label": "OpenAI GPT-4.1", "in": 2.00, "out": 8.00, "cachedIn": 0.50, "source": "https://openai.com/api/pricing/" },
+    { "match": "gpt-4o-mini", "provider": "openai", "label": "OpenAI GPT-4o Mini", "in": 0.15, "out": 0.60, "cachedIn": 0.075, "source": "https://openai.com/api/pricing/" },
+    { "match": "gpt-4o", "provider": "openai", "label": "OpenAI GPT-4o", "in": 2.50, "out": 10.00, "cachedIn": 1.25, "source": "https://openai.com/api/pricing/" },
+
+    { "match": "claude.*haiku.*5|haiku-5", "provider": "anthropic", "label": "Claude Haiku 5.x", "in": 0.10, "out": 0.50, "cachedIn": 0.01, "source": "https://www.anthropic.com/pricing" },
+    { "match": "claude.*haiku", "provider": "anthropic", "label": "Claude Haiku 3.5/4.5", "in": 0.80, "out": 4.00, "cachedIn": 0.08, "source": "https://www.anthropic.com/pricing" },
+    { "match": "claude.*opus.*5|opus-5", "provider": "anthropic", "label": "Claude Opus 5.x", "in": 4.00, "out": 20.00, "cachedIn": 0.40, "source": "https://www.anthropic.com/pricing" },
+    { "match": "claude.*opus", "provider": "anthropic", "label": "Claude Opus 4.x", "in": 15.00, "out": 75.00, "cachedIn": 1.50, "source": "https://www.anthropic.com/pricing" },
+    { "match": "claude.*sonnet.*5|sonnet-5", "provider": "anthropic", "label": "Claude Sonnet 5.x", "in": 2.00, "out": 10.00, "cachedIn": 0.20, "source": "https://www.anthropic.com/pricing" },
+    { "match": "claude.*sonnet", "provider": "anthropic", "label": "Claude Sonnet 3.7/4.x", "in": 3.00, "out": 15.00, "cachedIn": 0.30, "source": "https://www.anthropic.com/pricing" },
+
+    { "match": "deepseek.*(pro|reasoner|r1)", "provider": "deepseek", "label": "DeepSeek-Pro / R1", "in": 0.44, "out": 0.87, "cachedIn": 0.004, "source": "https://api-docs.deepseek.com/quick_start/pricing" },
+    { "match": "deepseek.*(flash|chat|v3|v4)", "provider": "deepseek", "label": "DeepSeek-Flash / V3", "in": 0.14, "out": 0.28, "cachedIn": 0.003, "source": "https://api-docs.deepseek.com/quick_start/pricing" },
+
+    { "match": "qwen.*omni|qwen.*vl|qwen.*max", "provider": "dashscope", "label": "Qwen-Omni / Max (百煉 API)", "in": 0.30, "out": 0.90, "cachedIn": 0.10, "source": "https://help.aliyun.com/zh/model-studio/" },
+    { "match": "qwen.*plus|qwen.*turbo|qwen", "provider": "dashscope", "label": "Qwen-Plus / Turbo (百煉 API)", "in": 0.12, "out": 0.36, "cachedIn": 0.04, "source": "https://help.aliyun.com/zh/model-studio/" },
+    { "match": "kimi|moonshot", "provider": "moonshot", "label": "Moonshot Kimi API", "in": 0.60, "out": 2.50, "cachedIn": 0.15, "source": "https://platform.moonshot.cn/docs/pricing/chat" },
+    { "match": "glm", "provider": "zhipu", "label": "智譜 GLM API", "in": 0.50, "out": 2.00, "cachedIn": 0.10, "source": "https://open.bigmodel.cn/pricing" },
+    { "match": "doubao|ark", "provider": "volcengine", "label": "火山引擎豆包 Ark API", "in": 0.35, "out": 1.40, "cachedIn": 0.08, "source": "https://www.volcengine.com/docs/82379/1099320" }
+  ],
+  "providerDefaults": {
+    "gemini": { "in": 0.30, "out": 2.50, "note": "Gemini 2.5 Flash 預設 API 計價" },
+    "openai": { "in": 2.00, "out": 8.00, "note": "OpenAI GPT-4.1 預設 API 計價" },
+    "anthropic": { "in": 3.00, "out": 15.00, "note": "Anthropic Claude Sonnet 預設 API 計價" },
+    "deepseek": { "in": 0.14, "out": 0.28, "note": "DeepSeek-Flash 預設 API 計價" },
+    "dashscope": { "in": 0.30, "out": 0.90, "note": "阿里雲百煉 Qwen API" },
+    "moonshot": { "in": 0.60, "out": 2.50, "note": "Kimi API" },
+    "zhipu": { "in": 0.50, "out": 2.00, "note": "智譜 GLM API" },
+    "volcengine": { "in": 0.35, "out": 1.40, "note": "火山引擎豆包 Ark API" },
+    "siliconflow": { "in": 0.25, "out": 0.90, "note": "硅基流動 API" },
+    "minimax": { "in": 0.35, "out": 1.40, "note": "MiniMax API" },
+    "modelscope": { "in": 0.20, "out": 0.70, "note": "魔搭 ModelScope API" },
+    "custom_oai": { "in": 0.00, "out": 0.00, "note": "本機 Ollama / vLLM 免費" }
+  }
+}

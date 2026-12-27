@@ -1,0 +1,971 @@
+{
+  "version": "1.0.0",
+  "categories": [
+    { "id": "stats", "icon": "📊", "zh-TW": "統計方法與推論", "zh-CN": "统计方法与推论", "en": "Traditional Statistics" },
+    { "id": "psychometrics", "icon": "🧠", "zh-TW": "心理測量與信效度", "zh-CN": "心理测量与信效度", "en": "Psychometrics" },
+    { "id": "unimodal", "icon": "🎯", "zh-TW": "單模態與行為特徵", "zh-CN": "单模态与行为特征", "en": "Unimodal & Features" },
+    { "id": "multimodal", "icon": "🧬", "zh-TW": "多模態融合與防線", "zh-CN": "多模态融合与防线", "en": "Multimodal & Validity" },
+    { "id": "ml", "icon": "🤖", "zh-TW": "機器學習與演算法", "zh-CN": "机器学习与算法", "en": "Machine Learning" },
+    { "id": "llm", "icon": "✨", "zh-TW": "大模型與提示策略", "zh-CN": "大模型与提示策略", "en": "LLM / MLLM Strategies" },
+    { "id": "research", "icon": "📝", "zh-TW": "研究設計與寫作", "zh-CN": "研究设计与写作", "en": "Research & Writing" }
+  ],
+  "terms": {
+    "anova_lmm": {
+      "category": "stats",
+      "title": { "zh-TW": "ANOVA / 混合效應模型 (LMM)", "zh-CN": "ANOVA / 混合效应模型 (LMM)", "en": "ANOVA / Linear Mixed-Effects Model (LMM)" },
+      "short": {
+        "zh-TW": "檢定兩個以上組別或實驗條件之間的平均數是否存在顯著差異；LMM 進一步處理重複量數與受試者隨機效應。",
+        "zh-CN": "检定两个以上组别或实验条件之间的平均数是否存在显著差异；LMM 进一步处理重复量数与受试者随机效应。",
+        "en": "Tests mean differences across two or more groups/conditions; LMM extends this to repeated measures and participant-level random effects."
+      },
+      "full": {
+        "zh-TW": "變異數分析（ANOVA）透過比較「組間變異」與「組內誤差變異」的比值（F 統計量），判斷自變項（分組／實驗條件）對連續應變項是否具有顯著影響，常以 η² 或偏 η² 報告效果量。執行前須檢核殘差常態性（Shapiro-Wilk / Q-Q 圖）與變異數齊性（Levene 檢定）。若同一受試者有多筆觀測值（巢狀結構），則需使用線性混合效應模型（LMM）納入隨機截距與隨機斜率，避免違反獨立性假設。",
+        "zh-CN": "方差分析（ANOVA）通过比较“组间变异”与“组内误差变异”的比值（F 统计量），判断自变量（分组/实验条件）对连续因变量是否具有显著影响，常以 η² 或偏 η² 报告效应量。执行前须检核残差正态性（Shapiro-Wilk / Q-Q 图）与方差齐性（Levene 检定）。若同一受试者有多笔观测值（嵌套结构），则需使用线性混合效应模型（LMM）纳入随机截距与随机斜率。",
+        "en": "Analysis of Variance (ANOVA) compares between-group variance against within-group error variance (F-statistic) to test whether a grouping factor significantly affects a continuous DV, reporting η² or partial η² as effect size. Key assumptions include residual normality (Shapiro-Wilk / Q-Q plot) and homogeneity of variance (Levene's test). When observations are nested within participants, Linear Mixed-Effects Models (LMM) add random intercepts/slopes."
+      },
+      "related": ["nonparam_group", "bootstrap", "holm_fdr"]
+    },
+    "hierarchical_reg": {
+      "category": "stats",
+      "title": { "zh-TW": "階層迴歸分析 (Hierarchical Regression)", "zh-CN": "阶层回归分析 (Hierarchical Regression)", "en": "Hierarchical Multiple Regression" },
+      "short": {
+        "zh-TW": "依理論順序分批（Block 1 → 2 → 3）加入預測變項，檢驗新加入變項是否帶來顯著的增量解釋力（ΔR² 與 ΔF）。",
+        "zh-CN": "依理论顺序分批（Block 1 → 2 → 3）加入预测变量，检验新加入变量是否带来显著的增量解释力（ΔR² 与 ΔF）。",
+        "en": "Enters predictors in theoretically ordered blocks (Step 1 → 2 → 3) to test whether added variables significantly increase explained variance (ΔR², ΔF)."
+      },
+      "full": {
+        "zh-TW": "階層迴歸將預測變項分為數個階層區塊：例如先控制人口學或基礎模態（Block 1），再加入核心行為特徵（Block 2）與延伸模態（Block 3）。關鍵指標為每一步的解釋變異增量 ΔR² 及其顯著性檢定 ΔF，用以回答「在控制既有變項後，新變項是否提供額外的預測貢獻」。最終模型常以標準化 β 係數與 95% 信賴區間森林圖呈現各預測因子之相對影響力。",
+        "zh-CN": "阶层回归将预测变量分为数个阶层区块：例如先控制人口学或基础模态（Block 1），再加入核心行为特征（Block 2）与延伸模态（Block 3）。关键指标为每一步的解释变异增量 ΔR² 及其显著性检定 ΔF，用以回答“在控制既有变量后，新变量是否提供额外的预测贡献”。",
+        "en": "Hierarchical regression enters predictors sequentially (e.g., controls in Block 1, primary behavioral cues in Block 2, auxiliary modalities in Block 3). The key test is incremental variance explained (ΔR² and ΔF), answering whether new predictors add unique explanatory value beyond existing ones. Standardized β coefficients with 95% CIs allow direct comparison across predictors."
+      },
+      "related": ["sem_lavaan", "corr_partial", "mediation"]
+    },
+    "sem_lavaan": {
+      "category": "stats",
+      "title": { "zh-TW": "路徑分析 / 結構方程模型 (Path / SEM)", "zh-CN": "路径分析 / 结构方程模型 (Path / SEM)", "en": "Path Analysis / Structural Equation Modeling (SEM)" },
+      "short": {
+        "zh-TW": "同時估計多個變項間的直接與間接因果路徑，並以標準化路徑係數 β 與解釋力 R² 繪製路徑圖。",
+        "zh-CN": "同时估计多个变量间的直接与间接因果路径，并以标准化路径系数 β 与解释力 R² 绘制路径图。",
+        "en": "Simultaneously estimates direct and indirect directional relationships among variables, visualized via a standardized path diagram (β and R²)."
+      },
+      "full": {
+        "zh-TW": "路徑分析（Path Analysis）與結構方程模型（SEM）可檢驗複雜的理論網絡（如 X1、X2 → 中介變項 M → 應變項 Y）。圖中矩形代表觀測變項，單向箭頭標註標準化路徑係數 β 與顯著星號（* p<.05, ** p<.01, *** p<.001），紅實線代表顯著路徑、灰虛線代表未達顯著，並於內生變項節點內標示模型解釋變異 R²。",
+        "zh-CN": "路径分析（Path Analysis）与结构方程模型（SEM）可检验复杂的理论网络（如 X1、X2 → 中介变量 M → 因变量 Y）。图中矩形代表观测变量，单向箭头标注标准化路径系数 β 与显著星号，红实线代表显著路径、灰虚线代表未达显著。",
+        "en": "Path Analysis and SEM test multivariate directional hypotheses (e.g., X1, X2 → Mediator M → Outcome Y). Arrows display standardized path coefficients (β) with significance stars; solid red paths indicate p < .05 while dashed gray paths are non-significant, and endogenous nodes show explained variance (R²)."
+      },
+      "related": ["mediation", "hierarchical_reg", "efa_cfa"]
+    },
+    "mediation": {
+      "category": "stats",
+      "title": { "zh-TW": "中介與調節效應分析 (Mediation / Moderation)", "zh-CN": "中介与调节效应分析 (Mediation / Moderation)", "en": "Mediation & Moderation Analysis" },
+      "short": {
+        "zh-TW": "檢驗自變項 X 是否「透過中介變項 M」間接影響應變項 Y（間接效應 a×b 與 Bootstrap 95% CI）。",
+        "zh-CN": "检验自变量 X 是否“透过中介变量 M”间接影响因变量 Y（间接效应 a×b 与 Bootstrap 95% CI）。",
+        "en": "Tests whether X influences Y indirectly through mediator M (indirect effect a×b with Bootstrap 95% CI)."
+      },
+      "full": {
+        "zh-TW": "中介分析拆解總效應（c）為直接效應（c'）與間接效應（a × b，其中 a 為 X→M，b 為 M→Y）。現代心理學採用無母數 Bootstrap 重抽樣法估計 a×b 的 95% 信賴區間：若信賴區間不包含 0，則確認存在顯著中介效應。調節效應（Moderation）則檢驗 X→Y 的強度是否隨第三變項 W 而改變。",
+        "zh-CN": "中介分析拆解总效应（c）为直接效应（c'）与间接效应（a × b）。现代心理学采用非参数 Bootstrap 重抽样法估计 a×b 的 95% 置信区间：若置信区间不包含 0，则确认存在显著中介效应。",
+        "en": "Mediation decomposes the total effect (c) into direct (c') and indirect (a × b) effects. Modern practice uses nonparametric Bootstrap 95% CIs for a×b: if the CI excludes zero, mediation is statistically supported."
+      },
+      "related": ["sem_lavaan", "bootstrap"]
+    },
+    "corr_partial": {
+      "category": "stats",
+      "title": { "zh-TW": "相關與偏相關分析 (Correlation & Partial)", "zh-CN": "相关与偏相关分析 (Correlation & Partial)", "en": "Correlation & Partial Correlation" },
+      "short": {
+        "zh-TW": "衡量兩個連續變項之間的線性（Pearson r）或單調等級（Spearman ρ）關聯強度與方向。",
+        "zh-CN": "衡量两个连续变量之间的线性（Pearson r）或单调等级（Spearman ρ）关联强度与方向。",
+        "en": "Measures linear (Pearson r) or rank-order monotonic (Spearman ρ) association between continuous variables."
+      },
+      "full": {
+        "zh-TW": "Pearson r 衡量兩變項的線性相關程度（範圍 -1 至 +1），對離群值敏感；Spearman ρ 則基於等級排序計算，適合非常態或次序量表資料。偏相關（Partial Correlation）進一步在控制其他變項影響後計算兩變項的淨關聯。",
+        "zh-CN": "Pearson r 衡量两变量的线性相关程度（范围 -1 至 +1）；Spearman ρ 基于等级排序计算，适合非正态或次序量表资料。偏相关在控制其他变量影响后计算两变量的净关联。",
+        "en": "Pearson r quantifies linear association (-1 to +1), whereas Spearman ρ evaluates monotonic rank relationships and is robust to outliers and ordinal scales. Partial correlation removes shared variance from control variables."
+      },
+      "related": ["hierarchical_reg", "psych_network"]
+    },
+    "nonparam_group": {
+      "category": "stats",
+      "title": { "zh-TW": "無母數組間檢定 (Kruskal-Wallis / Mann-Whitney)", "zh-CN": "非参数组间检定 (Kruskal-Wallis / Mann-Whitney)", "en": "Nonparametric Group Tests (Kruskal-Wallis / Mann-Whitney)" },
+      "short": {
+        "zh-TW": "當資料違反常態分佈或樣本數較小時，以等級排序比較組間中位數差異的穩健替代方案。",
+        "zh-CN": "当资料违反正态分布或样本数较小时，以等级排序比较组间中位数差异的稳健替代方案。",
+        "en": "Rank-based nonparametric alternatives to t-test/ANOVA when normality is violated or sample sizes are small."
+      },
+      "full": {
+        "zh-TW": "兩組比較使用 Mann-Whitney U 檢定，三組以上使用 Kruskal-Wallis H 檢定（效果量 ε²）。不假設母體常態分佈，並以各組中位數（Median）與四分位距（IQR）取代平均數與標準差呈現。",
+        "zh-CN": "两组比较使用 Mann-Whitney U 检定，三组以上使用 Kruskal-Wallis H 检定（效应量 ε²）。不假设总体正态分布，并以各组中位数与四分位距（IQR）呈现。",
+        "en": "Uses Mann-Whitney U (2 groups) or Kruskal-Wallis H (3+ groups, effect size ε²). Makes no normality assumption and summarizes groups via Median and Interquartile Range (IQR)."
+      },
+      "related": ["anova_lmm", "permutation"]
+    },
+    "bootstrap": {
+      "category": "stats",
+      "title": { "zh-TW": "Bootstrap 重抽樣 95% 信賴區間", "zh-CN": "Bootstrap 重抽样 95% 置信区间", "en": "Bootstrap Resampling 95% CI" },
+      "short": {
+        "zh-TW": "透過有放回重複抽樣（如 500 次試跑或 5,000–10,000 次完整）建立統計量實證分佈，取得不依賴常態假設的 95% CI。",
+        "zh-CN": "通过有放回重复抽样建立统计量实证分布，取得不依赖正态假设的 95% 置信区间。",
+        "en": "Resamples observations with replacement (500 pilot / 5,000–10,000 full) to compute distribution-free 95% confidence intervals."
+      },
+      "full": {
+        "zh-TW": "Bootstrap 是一種計算密集型穩健推論法，附掛在 ANOVA、迴歸、SEM 或準確率估計中。透過從原始樣本反覆有放回抽樣 B 次，取第 2.5 與 97.5 百分位數作為 95% 信賴區間，特別適合小樣本、偏態分佈或非線性指標（如 Cohen's κ、間接效應 a×b）。",
+        "zh-CN": "Bootstrap 是一种计算密集型稳健推论法，附挂在 ANOVA、回归、SEM 或准确率估计中。通过反复有放回抽样 B 次，取第 2.5 与 97.5 百分位数作为 95% 置信区间。",
+        "en": "Bootstrap is a resampling robustness modifier attached to primary models. By drawing B samples with replacement, the 2.5th and 97.5th percentiles form an empirical 95% CI ideal for skewed distributions, small samples, or complex metrics."
+      },
+      "related": ["permutation", "holm_fdr", "mediation"]
+    },
+    "permutation": {
+      "category": "stats",
+      "title": { "zh-TW": "Permutation 置換檢定", "zh-CN": "Permutation 置换检定", "en": "Permutation Test" },
+      "short": {
+        "zh-TW": "隨機打亂分組標籤數千次建立「虛無假設實證分佈」，計算觀測統計量超越隨機機率的精確 p 值。",
+        "zh-CN": "随机打乱分组标签数千次建立“虚无假设实证分布”，计算观测统计量超越随机概率的精确 p 值。",
+        "en": "Randomly shuffles group/outcome labels thousands of times to build an empirical null distribution and exact empirical p-value."
+      },
+      "full": {
+        "zh-TW": "置換檢定附掛於推論統計與模型評估中：若虛無假設成立（X 與 Y 無關），則將 Y 標籤隨機重新排列後算出的統計量應與觀測值相近。實證 p 值 = (置換統計量 ≥ 觀測值之次數 + 1) / (總置換次數 + 1)。完全不依賴母數分佈假設，是頂刊最推崇的穩健檢核之一。",
+        "zh-CN": "置换检定附挂于推论统计与模型评估中：将 Y 标签随机重新排列数千次，计算实证 p 值 = (置换统计量 ≥ 观测值之次数 + 1) / (总置换次数 + 1)，完全不依赖参数分布假设。",
+        "en": "Attached to inferential models: under the null hypothesis, permuting Y labels should produce statistics similar to the observed value. Empirical p = (#{null ≥ obs} + 1) / (B + 1), requiring zero parametric distributional assumptions."
+      },
+      "related": ["bootstrap", "holm_fdr", "shuffle_id"]
+    },
+    "holm_fdr": {
+      "category": "stats",
+      "title": { "zh-TW": "多重比較校正 (Holm / BH-FDR)", "zh-CN": "多重比较校正 (Holm / BH-FDR)", "en": "Multiple Comparison Correction (Holm / BH-FDR)" },
+      "short": {
+        "zh-TW": "同時檢定多個假設或特徵時控制偽陽性膨脹：Holm 控制家族錯誤率（FWER），BH-FDR 控制錯誤發現率（q 值）。",
+        "zh-CN": "同时检定多个假设或特征时控制假阳性膨胀：Holm 控制家族错误率（FWER），BH-FDR 控制错误发现率（q 值）。",
+        "en": "Controls false positives across multiple simultaneous tests: Holm controls FWER, while Benjamini-Hochberg FDR controls false discovery rate (q-value)."
+      },
+      "full": {
+        "zh-TW": "進行 20 次獨立檢定時，即使全是隨機雜訊，至少出現 1 個 p < .05 的機率高達 64%。Holm-Bonferroni 逐步校正比傳統 Bonferroni 更有檢定力，適合 3–10 個關鍵假設對比；Benjamini-Hochberg FDR（產出校正後 q 值）則適合高維特徵（如 25 個面部動作單元或數十條路徑）篩選。",
+        "zh-CN": "进行 20 次独立检定时，至少出现 1 个假阳性的概率高达 64%。Holm-Bonferroni 适合 3–10 个关键假设对比；Benjamini-Hochberg FDR（产出 q 值）适合高维特征筛选。",
+        "en": "Running 20 tests inflates the family-wise false-positive chance to 64%. Holm-Bonferroni is uniformly more powerful than Bonferroni for small test families, while BH-FDR (q-values) is standard for high-dimensional feature screening."
+      },
+      "related": ["anova_lmm", "bootstrap", "permutation"]
+    },
+    "irr_alpha": {
+      "category": "psychometrics",
+      "title": { "zh-TW": "評分者信度與內部一致性 (ICC / Cronbach α)", "zh-CN": "评分者信度与内部一致性 (ICC / Cronbach α)", "en": "Inter-Rater Reliability (ICC / Cronbach's α)" },
+      "short": {
+        "zh-TW": "評估多位人類評分者對同一批樣本評分的一致程度（ICC(A,k)）與量表題項內部一致性（Cronbach α）。",
+        "zh-CN": "评估多位人类评分者对同一批样本评分的一致程度（ICC(A,k)）与量表题项内部一致性（Cronbach α）。",
+        "en": "Quantifies agreement across multiple human raters (ICC(A,k)) and internal consistency across scale items (Cronbach's α)."
+      },
+      "full": {
+        "zh-TW": "組內相關係數 ICC(A,k)（雙向隨機效應、絕對一致性、k 位評分者均值）是心理學多評委標註的黃金標準：ICC < .50 差、.50–.75 中等、.75–.90 良好、> .90 極佳。Cronbach α 衡量量表各題項是否測量同一構念（通常要求 ≥ .70）。本項屬於心理測量階層，不應與推論迴歸混淆。",
+        "zh-CN": "组内相关系数 ICC(A,k) 是心理学多评委标注的黄金标准：ICC ≥ .75 为良好、> .90 为极佳。Cronbach α 衡量量表题项内部一致性（通常要求 ≥ .70）。",
+        "en": "Intraclass Correlation ICC(A,k) (two-way random, absolute agreement, average of k raters) is the gold standard for human coding reliability (≥ .75 good, > .90 excellent). Cronbach's α assesses scale internal consistency (≥ .70 acceptable)."
+      },
+      "related": ["efa_cfa", "irt"]
+    },
+    "efa_cfa": {
+      "category": "psychometrics",
+      "title": { "zh-TW": "探索性／驗證性因素分析 (EFA / CFA)", "zh-CN": "探索性/验证性因素分析 (EFA / CFA)", "en": "Exploratory & Confirmatory Factor Analysis (EFA / CFA)" },
+      "short": {
+        "zh-TW": "發掘量表題項背後的潛在心理構念維度，並以 KMO 適切性、陡坡圖（Scree Plot）與因素負荷量檢驗結構效度。",
+        "zh-CN": "发掘量表题项背后的潜在心理构念维度，并以 KMO 适切性、陡坡图与因素负荷量检验结构效度。",
+        "en": "Uncovers latent psychological dimensions underlying scale items using KMO adequacy, Scree plots, and factor loadings."
+      },
+      "full": {
+        "zh-TW": "EFA 透過相關矩陣特徵值分解找出潛在因素數目（Kaiser 準則：特徵值 λ ≥ 1.0）及每題在各因素上的負荷量（Loading，通常 ≥ .40 視為有效歸屬）與共同性 h²。KMO 值 > .60 表示適合做因素分析、> .80 為優良。",
+        "zh-CN": "EFA 通过相关矩阵特征值分解找出潜在因素数目（Kaiser 准则：λ ≥ 1.0）及每题的因素负荷量（≥ .40）与共同性 h²。KMO > .60 可接受、> .80 为优良。",
+        "en": "EFA decomposes the item correlation matrix to extract latent factors (Kaiser criterion λ ≥ 1.0), reporting factor loadings (≥ .40) and communalities (h²). KMO > .60 is acceptable and > .80 is meritorious."
+      },
+      "related": ["irr_alpha", "irt", "pca_reduce"]
+    },
+    "irt": {
+      "category": "psychometrics",
+      "title": { "zh-TW": "項目反應理論 (IRT · 2PL)", "zh-CN": "项目反应理论 (IRT · 2PL)", "en": "Item Response Theory (IRT · 2PL)" },
+      "short": {
+        "zh-TW": "針對每個量表題項估計「鑑別度 a」與「難度門檻 b」，並繪製項目特徵曲線（ICC）評估測驗精準度。",
+        "zh-CN": "针对每个量表题项估计“鉴别度 a”与“难度门槛 b”，并绘制项目特征曲线（ICC）评估测验精准度。",
+        "en": "Estimates item discrimination (a) and difficulty/threshold (b) per item, visualizing Item Characteristic Curves (ICC)."
+      },
+      "full": {
+        "zh-TW": "相較於古典測驗理論（CTT），雙參數邏輯斯 IRT（2PL）將受試者的潛在特質 θ 與題項屬性分離：鑑別度 a 決定曲線斜率（a 越高越能區分高低特質者），門檻 b 決定反應機率達 50% 時的特質位置。可用於精簡量表與刪去鑑別力過低的題項。",
+        "zh-CN": "双参数逻辑斯 IRT（2PL）将受试者潜在特质 θ 与题项属性分离：鉴别度 a 决定曲线斜率，门槛 b 决定反应概率达 50% 时的特质位置。",
+        "en": "Unlike Classical Test Theory, 2PL IRT models endorsement probability as a logistic function of latent trait θ, item discrimination a (slope), and item threshold b (location), enabling precise item diagnostics and scale shortening."
+      },
+      "related": ["efa_cfa", "irr_alpha"]
+    },
+    "psych_network": {
+      "category": "psychometrics",
+      "title": { "zh-TW": "心理網絡分析 (Psychometric Network)", "zh-CN": "心理网络分析 (Psychometric Network)", "en": "Psychometric Network Analysis" },
+      "short": {
+        "zh-TW": "以正則化偏相關將情緒或症狀題項建構為節點與連線網絡，找出最具影響力的核心節點（Strength / Expected Influence）。",
+        "zh-CN": "以正则化偏相关将情绪或症状题项建构为节点与连线网络，找出最具影响力的核心节点。",
+        "en": "Models emotions or symptoms as a regularized partial correlation network to identify the most central nodes (Strength / Expected Influence)."
+      },
+      "full": {
+        "zh-TW": "心理網絡視角認為心理構念是由症狀或情緒體驗彼此互動形成之系統，而非單一潛在因子。藍線代表正偏相關、紅線代表負偏相關、線寬代表關聯強度；節點中心性（Strength = 連接邊權重絕對值總和）最高的項目往往是干預的關鍵靶點。",
+        "zh-CN": "心理网络视角认为心理构念由情绪或症状彼此互动形成。蓝线代表正偏相关、红线代表负偏相关；强度中心性（Strength）最高的节点是核心枢纽。",
+        "en": "Network psychometrics views constructs as interacting symptom/emotion systems. Blue/red edges indicate positive/negative partial correlations; Strength and Expected Influence identify hub nodes."
+      },
+      "related": ["corr_partial", "efa_cfa"]
+    },
+    "facial": {
+      "category": "unimodal",
+      "title": { "zh-TW": "面部表情識別 (MediaPipe 478 點 ＋ FACS AU)", "zh-CN": "面部表情识别 (MediaPipe 478 点 + FACS AU)", "en": "Facial Expression Analysis (MediaPipe 478 + FACS AUs)" },
+      "short": {
+        "zh-TW": "利用 MediaPipe FaceLandmarker 追蹤 478 個臉部關鍵點與 52 項 Blendshapes，量化 17 個 FACS 動作單元（如 AU6/AU12 微笑、AU4 皺眉）與頭部姿態。",
+        "zh-CN": "利用 MediaPipe FaceLandmarker 追踪 478 个脸部关键点与 52 项 Blendshapes，量化 17 个 FACS 动作单元与头部姿态。",
+        "en": "Tracks 478 facial landmarks and 52 Blendshapes via MediaPipe FaceLandmarker to quantify 17 FACS Action Units (e.g., AU6/AU12 smile, AU4 brow furrow) and head pose."
+      },
+      "full": {
+        "zh-TW": "面部動作編碼系統（FACS）將表情拆解為客觀解剖肌肉動作單元（Action Units）：AU12（嘴角上揚）與 AU6（眼輪匝肌微笑）合稱杜氏微笑（Duchenne smile，正向溫暖）；AU4（眉頭緊皺）常反映同理心或負向專注；AU1+2（揚眉）與張口比（MAR）常伴隨驚嘆與敬畏。本工具同時提取中位數（基準強度）、變異數（動態波動）與末段減初段（end_to_begin 情緒演變）。",
+        "zh-CN": "面部动作编码系统（FACS）将表情拆解为客观肌肉动作单元：AU12（嘴角上扬）与 AU6（眼轮匝肌微笑）合称杜氏微笑；AU4（皱眉）反映同理或专注；AU1+2 与张口比反映惊叹与敬畏。本工具同步提取中位数、方差与末段减初段变化。",
+        "en": "FACS decomposes facial behavior into objective Action Units: AU6+AU12 (Duchenne smile/warmth), AU4 (brow furrow/empathy), AU1+2 & MAR (awe/surprise). PsychAI extracts median intensity, temporal variance, and end-to-begin shifts."
+      },
+      "related": ["audio", "eye_tracking", "feature_verbalizer"]
+    },
+    "audio": {
+      "category": "unimodal",
+      "title": { "zh-TW": "語音聲學與韻律 (openSMILE GeMAPS ＋ librosa)", "zh-CN": "语音声学与韵律 (openSMILE GeMAPS + librosa)", "en": "Speech Acoustics & Prosody (openSMILE GeMAPS + librosa)" },
+      "short": {
+        "zh-TW": "從受試者語音提取基頻 F0、響度（Loudness/RMS）、語速、停頓比、過零率（ZCR）與梅爾倒譜係數（MFCC）等情感聲學特徵。",
+        "zh-CN": "从受试者语音提取基频 F0、响度、语速、停顿比、过零率（ZCR）与梅尔倒谱系数（MFCC）等情感声学特征。",
+        "en": "Extracts emotional prosody features including pitch (F0), loudness/RMS, speech rate, pause ratio, ZCR, and MFCCs via openSMILE GeMAPS and librosa."
+      },
+      "full": {
+        "zh-TW": "GeMAPS（Geneva Minimalistic Acoustic Parameter Set）是情感運算領域公認的標準聲學特徵集，涵蓋頻率特徵（F0 半音均值與變異、Jitter 頻率微擾）、能量特徵（Loudness、Shimmer 振幅微擾、HNR 諧噪比）與頻譜特徵（Alpha Ratio、MFCC）。例如感動與同情常表現為較柔和的響度與較高停頓比，敬畏與激勵則常伴隨 F0 起伏增大。",
+        "zh-CN": "GeMAPS 是情感计算领域公认的标准声学特征集，涵盖基频 F0、响度、Shimmer、HNR 谐噪比与 MFCC 频谱特征。",
+        "en": "GeMAPS (Geneva Minimalistic Acoustic Parameter Set) is the standard affective acoustics suite covering frequency (F0, jitter), energy (loudness, shimmer, HNR), and spectral balance (MFCCs, spectral slope)."
+      },
+      "related": ["facial", "text", "early_fusion"]
+    },
+    "text": {
+      "category": "unimodal",
+      "title": { "zh-TW": "文本與心理詞典 (Lexicon & Sentiment)", "zh-CN": "文本与心理词典 (Lexicon & Sentiment)", "en": "Text & Psychological Lexicon Analysis" },
+      "short": {
+        "zh-TW": "分析受試者口語逐字稿或書寫文本的詞彙長度、第一人稱／親社會詞頻、情緒效價與語言複雜度。",
+        "zh-CN": "分析受试者口语逐字稿或书写文本的词汇长度、亲社会词频、情绪效价与语言复杂度。",
+        "en": "Quantifies lexical length, prosocial/affective dictionary counts, sentiment valence, and linguistic complexity from transcripts."
+      },
+      "full": {
+        "zh-TW": "文本模態透過中文分詞（jieba）與心理詞典統計受試者敘述中的正向情感詞、道德／利他詞彙、認知處理詞與人稱代詞比例。需特別留意「劇情洩漏（Stimulus Leakage）」：若逐字稿直接複述實驗影片劇情關鍵字，模型可能靠關鍵字捷徑分類，因此建議搭配 ASR 劇情遮罩防線驗證。",
+        "zh-CN": "文本模态通过分词与心理词典统计正向情感词、道德利他词汇与认知词比例。需注意剧情泄漏风险，建议搭配 ASR 剧情遮罩防线验证。",
+        "en": "Uses tokenization and psychological lexicons to quantify affective, moral/prosocial, and cognitive word rates. Always pair with ASR keyword redaction to guard against stimulus-content shortcuts."
+      },
+      "related": ["asr_redact", "audio", "feature_verbalizer"]
+    },
+    "eye_tracking": {
+      "category": "unimodal",
+      "title": { "zh-TW": "眼動追蹤 (MediaPipe Iris 相對虹膜偏移)", "zh-CN": "眼动追踪 (MediaPipe Iris 相对虹膜偏移)", "en": "Eye Tracking (MediaPipe Iris Relative Gaze)" },
+      "short": {
+        "zh-TW": "從影片追蹤左右眼虹膜相對於眼眶邊界的水平與垂直位移（relative_x / relative_y），計算注視穩定度與視線轉移波動。",
+        "zh-CN": "从影片追踪左右眼虹膜相对于眼眶边界的水平与垂直位移，计算注视稳定度与视线转移波动。",
+        "en": "Tracks left/right iris position relative to eye corners (relative_x/y) from video to measure gaze focus and saccadic variability."
+      },
+      "full": {
+        "zh-TW": "利用 478 點臉部網格中的虹膜關鍵點（468–477），將虹膜中心歸一化至內外眼角與上下眼瞼之間，得到不受頭部遠近影響的相對注視座標，再彙整均值、極值、變異數（視線探索度）與末段減初段變化。",
+        "zh-CN": "利用 478 点脸部网格中的虹膜关键点，将虹膜中心归一化至眼眶边界内，得到不受头距影响的相对注视坐标与变异指标。",
+        "en": "Normalizes iris landmarks (468–477) within eye-corner bounds to produce scale-invariant gaze coordinates, summarizing mean, max, variance, and end-to-begin shifts."
+      },
+      "related": ["facial", "pose"]
+    },
+    "thermal": {
+      "category": "unimodal",
+      "title": { "zh-TW": "紅外熱成像 (Infrared Thermal ROI)", "zh-CN": "红外热成像 (Infrared Thermal ROI)", "en": "Infrared Thermal Imaging (Facial ROI)" },
+      "short": {
+        "zh-TW": "分析鼻尖、前額、眼眶與臉頰等興趣區（ROI）溫度梯度變化，作為非接觸式自主神經喚起指標。",
+        "zh-CN": "分析鼻尖、前额、眼眶与脸颊等兴趣区（ROI）温度梯度变化，作为非接触式自主神经唤起指标。",
+        "en": "Tracks temperature gradients across nasal tip, forehead, and cheek ROIs as a contactless autonomic arousal marker."
+      },
+      "full": {
+        "zh-TW": "交感神經活化會引起周邊血管收縮（常見鼻尖溫度下降），副交感與正向溫暖情緒則伴隨臉頰或前額血流回升。在輸入大模型時，本工具可將各 ROI 溫度升／降趨勢轉譯為自然語言描述（Verbalization）。",
+        "zh-CN": "交感神经活化引起鼻尖温度下降，副交感与正向温暖情绪伴随脸颊血流回升。输入大模型时可自动转为自然语言描述。",
+        "en": "Sympathetic activation constricts nasal blood flow (temperature drop), whereas parasympathetic warmth elevates cheek/periorbital temperature. Non-native to LLMs, so it is verbalized into text."
+      },
+      "related": ["cardiac", "eda", "feature_verbalizer"]
+    },
+    "pose": {
+      "category": "unimodal",
+      "title": { "zh-TW": "身體姿態估計 (MediaPipe PoseLandmarker)", "zh-CN": "身体姿态估计 (MediaPipe PoseLandmarker)", "en": "Body Pose Estimation (MediaPipe PoseLandmarker)" },
+      "short": {
+        "zh-TW": "提取頭肩傾角（left/right_head_angle）與雙肩水平角（shoulder_angle）及動態波動，量化肢體開放度與趨避傾向。",
+        "zh-CN": "提取头肩倾角与双肩水平角及动态波动，量化肢体开放度与趋避倾向。",
+        "en": "Computes head-shoulder angles, shoulder tilt, and postural dynamics from video to measure engagement and approach/avoidance."
+      },
+      "full": {
+        "zh-TW": "使用 MediaPipe PoseLandmarker 偵測 33 個身體骨架關鍵點，計算左右耳—肩傾角與雙肩水平度隨時間之均值、最大傾角、變異數與前後段變化，反映受試者的專注前傾或放鬆姿態。",
+        "zh-CN": "使用 MediaPipe PoseLandmarker 检测 33 个身体骨架关键点，计算头肩倾角与双肩水平度之动态统计特征。",
+        "en": "Extracts 33 skeletal keypoints via MediaPipe PoseLandmarker to quantify head-shoulder inclination and shoulder tilt statistics across the recording."
+      },
+      "related": ["gait", "facial"]
+    },
+    "gait": {
+      "category": "unimodal",
+      "title": { "zh-TW": "步態動態分析 (Gait Dynamics)", "zh-CN": "步态动态分析 (Gait Dynamics)", "en": "Gait Dynamics Analysis" },
+      "short": {
+        "zh-TW": "分析步頻、步幅對稱性、擺臂幅度與重心擺動節律，用於情緒與心理狀態之全身動作識別。",
+        "zh-CN": "分析步频、步幅对称性、摆臂幅度与重心摆动节律，用于情绪与心理状态之全身动作识别。",
+        "en": "Analyzes cadence, stride symmetry, arm swing, and center-of-mass rhythm for whole-body affective assessment."
+      },
+      "full": {
+        "zh-TW": "步態特徵反映個體的情緒能量與內在狀態（例如正向高喚起常伴隨較快步頻與較大擺臂，憂鬱或悲傷則呈現較慢步速與較低頭部仰角）。",
+        "zh-CN": "步态特征反映个体的情绪能量与内在状态，如正向高唤起伴随较快步频与较大摆臂。",
+        "en": "Gait kinematics reflect affective arousal and valence, with higher cadence and arm swing linked to positive activation and slower, hunched stride to low mood."
+      },
+      "related": ["pose"]
+    },
+    "cardiac": {
+      "category": "unimodal",
+      "title": { "zh-TW": "心搏波形與 HRV (CHROM rPPG / ECG / PPG)", "zh-CN": "心搏波形与 HRV (CHROM rPPG / ECG / PPG)", "en": "Cardiac Waveform & HRV (CHROM rPPG / PPG)" },
+      "short": {
+        "zh-TW": "從臉部影片以 CHROM 演算法提取非接觸式血容量脈搏（rPPG），或由感測表計算心率 BPM、IBI、SDNN 與 RMSSD。",
+        "zh-CN": "从脸部影片以 CHROM 算法提取非接触式血容量脉搏（rPPG），或由传感表计算心率 BPM、IBI、SDNN 与 RMSSD。",
+        "en": "Extracts contactless blood volume pulse (CHROM rPPG) from facial video or sensor tables to compute BPM, IBI, SDNN, and RMSSD."
+      },
+      "full": {
+        "zh-TW": "心率變異度（HRV）是自主神經系統平衡的核心生理指標：IBI（心搏間期，ms）、SDNN（整體變異度）、RMSSD 與 pNN50（主要反映副交感／迷走神經張力，與同情、溫暖與道德昇華高度相關）。",
+        "zh-CN": "心率变异性（HRV）是自主神经平衡的核心指标：BPM 心率、IBI 间期、SDNN 总体变异、RMSSD 反映迷走神经张力。",
+        "en": "Heart Rate Variability (HRV) indexes autonomic balance: BPM, inter-beat interval (IBI), SDNN (overall variability), and RMSSD/pNN50 (parasympathetic vagal tone linked to empathy and moral elevation)."
+      },
+      "related": ["thermal", "eda", "feature_verbalizer"]
+    },
+    "eda": {
+      "category": "unimodal",
+      "title": { "zh-TW": "皮電反應 (EDA / GSR)", "zh-CN": "皮电反应 (EDA / GSR)", "en": "Electrodermal Activity (EDA / GSR)" },
+      "short": {
+        "zh-TW": "量測皮膚電導基準水準（SCL）與事件誘發峰值反應（SCR），直接反映交感神經情緒喚起度。",
+        "zh-CN": "量测皮肤电导基准水准（SCL）与事件诱发峰值反应（SCR），直接反映交感神经情绪唤起度。",
+        "en": "Measures tonic Skin Conductance Level (SCL) and phasic Skin Conductance Responses (SCR) indexing sympathetic arousal."
+      },
+      "full": {
+        "zh-TW": "皮膚汗腺受交感神經單一支配，因此 EDA 是最純粹的情緒喚起（Arousal）生理指標，拆分為緩慢變化的基準水準 SCL（Tonic）與刺激後 1–4 秒出現的瞬態峰值 SCR（Phasic）。",
+        "zh-CN": "皮肤汗腺受交感神经单一支配，EDA 拆分为基准水准 SCL 与瞬态峰值 SCR，是最纯粹的情绪唤起生理指标。",
+        "en": "Because sweat glands are solely sympathetically innervated, EDA provides a pure arousal index decomposed into tonic SCL and phasic event-related SCR peaks."
+      },
+      "related": ["cardiac", "thermal"]
+    },
+    "early_fusion": {
+      "category": "multimodal",
+      "title": { "zh-TW": "早期特徵融合 (Early Fusion)", "zh-CN": "早期特征融合 (Early Fusion)", "en": "Early (Feature-Level) Fusion" },
+      "short": {
+        "zh-TW": "將不同模態提取好的特徵表依受試者 ID 橫向串接成單一特徵矩陣後統一建模，可捕捉跨模態特徵交互作用。",
+        "zh-CN": "将不同模态提取好的特征表依受试者 ID 横向串接成单一特征矩阵后统一建模，可捕捉跨模态交互作用。",
+        "en": "Concatenates extracted feature vectors from all modalities per participant into a single matrix before modeling, capturing cross-modal interactions."
+      },
+      "full": {
+        "zh-TW": "早期融合在特徵層直接整合視覺、語音、文本與生理特徵。優點是模型能學習跨模態聯合模式（例如「微笑＋低語速」）；缺點是維度較高、在樣本數偏小時較易過擬合，需搭配標準化與正則化。",
+        "zh-CN": "早期融合在特征层直接整合多模态特征，优点是能学习跨模态联合模式，缺点是高维小样本下较易过拟合。",
+        "en": "Combines modality features at the input level, enabling joint cross-modal interactions at the cost of higher dimensionality and potential overfitting on small samples."
+      },
+      "related": ["late_fusion", "stacking", "weighted_attention"]
+    },
+    "late_fusion": {
+      "category": "multimodal",
+      "title": { "zh-TW": "晚期決策融合 (Late Fusion)", "zh-CN": "晚期决策融合 (Late Fusion)", "en": "Late (Decision-Level) Fusion" },
+      "short": {
+        "zh-TW": "各單模態先各自訓練獨立模型並輸出預測機率，再對預測結果取平均或投票整合，對單一模態雜訊更穩健。",
+        "zh-CN": "各单模态先各自训练独立模型并输出预测概率，再对预测结果取平均或投票整合，对单一模态噪声更稳健。",
+        "en": "Trains separate models per modality and averages/votes their predicted probabilities, offering high robustness to noisy modalities."
+      },
+      "full": {
+        "zh-TW": "晚期融合讓每個模態保留專屬模型與特徵尺度，避免高維模態淹沒低維模態（例如 30 個聲學特徵不會淹沒 4 個 HRV 特徵），且便於做單模態消融比較（ΔGain）。",
+        "zh-CN": "晚期融合让每个模态保留专属模型，避免高维模态淹没低维模态，且便于做单模态消融比较。",
+        "en": "Preserves modality-specific models so high-dimensional channels do not overwhelm compact channels (e.g., HRV), and simplifies modality ablation comparisons."
+      },
+      "related": ["early_fusion", "stacking", "weighted_attention"]
+    },
+    "stacking": {
+      "category": "multimodal",
+      "title": { "zh-TW": "堆疊元學習融合 (Stacking)", "zh-CN": "堆叠元学习融合 (Stacking)", "en": "Stacking Meta-Learner Fusion" },
+      "short": {
+        "zh-TW": "以各單模態的 Out-of-Fold 預測機率作為輸入，訓練二階 Meta-Learner 自動學習最佳模態組合權重。",
+        "zh-CN": "以各单模态的 Out-of-Fold 预测概率作为输入，训练二阶 Meta-Learner 自动学习最佳模态组合权重。",
+        "en": "Trains a second-stage meta-learner on Out-of-Fold predictions from each modality to learn optimal fusion weights."
+      },
+      "full": {
+        "zh-TW": "Stacking 必須嚴格使用 Out-of-Fold（折外）預測來訓練元學習器，避免資料洩漏。二階模型的係數直接揭示各模態對最終決策的相對貢獻權重。",
+        "zh-CN": "Stacking 必须严格使用 Out-of-Fold 预测训练元学习器以防数据泄漏，二阶权重直接反映各模态贡献度。",
+        "en": "Requires strict Out-of-Fold base predictions to prevent leakage; meta-learner weights directly quantify each modality's relative contribution."
+      },
+      "related": ["late_fusion", "group_disjoint_cv"]
+    },
+    "weighted_attention": {
+      "category": "multimodal",
+      "title": { "zh-TW": "權重注意力融合 (Weighted Fusion)", "zh-CN": "权重注意力融合 (Weighted Fusion)", "en": "Performance-Weighted / Attention Fusion" },
+      "short": {
+        "zh-TW": "依各單模態在驗證集上的預測表現自動分配加權比例，強化可靠模態、抑制高雜訊模態。",
+        "zh-CN": "依各单模态在验证集上的预测表现自动分配加权比例，强化可靠模态、抑制高噪声模态。",
+        "en": "Weights each modality proportionally to its cross-validated reliability, amplifying informative cues and down-weighting noisy channels."
+      },
+      "full": {
+        "zh-TW": "相較於等權平均的晚期融合，權重注意力融合讓資訊量高的模態獲得較高決策權重，常能進一步提升多模態跨模態互補增益。",
+        "zh-CN": "相较于等权平均，权重融合让信息量高的模态获得较高决策权重，进一步提升跨模态互补增益。",
+        "en": "Outperforms uniform late fusion when modality signal-to-noise ratios differ substantially across channels."
+      },
+      "related": ["late_fusion", "stacking"]
+    },
+    "asr_redact": {
+      "category": "multimodal",
+      "title": { "zh-TW": "ASR 劇情關鍵字遮罩稽核", "zh-CN": "ASR 剧情关键字遮罩稽核", "en": "ASR Stimulus-Keyword Redaction Audit" },
+      "short": {
+        "zh-TW": "遮蔽逐字稿中直接透露實驗影片劇情的詞彙後重測準確率，驗證模型是真的讀懂情緒而非靠劇情捷徑作弊。",
+        "zh-CN": "遮蔽逐字稿中直接透露实验影片剧情的词汇后重测准确率，验证模型是真的读懂情绪而非靠剧情捷径。",
+        "en": "Masks stimulus-plot keywords in transcripts and re-evaluates accuracy to verify genuine emotion recognition rather than topic shortcuts."
+      },
+      "full": {
+        "zh-TW": "防範「捷徑學習（Shortcut Learning）」的關鍵效度防線：若遮蔽劇情詞彙後準確率暴跌至隨機水準，代表模型只是在做影片主題分類；若遮蔽後仍顯著高於隨機（且結合音畫模態仍保持優勢），即可強有力證明真實情感理解能力。",
+        "zh-CN": "防范捷径学习的关键效度防线：若遮蔽剧情词后准确率仍显著高于随机，即可有力证明模型具备真实情感理解能力。",
+        "en": "A core defense against shortcut learning: sustained above-chance accuracy after redacting plot nouns demonstrates genuine affective inference rather than stimulus-topic matching."
+      },
+      "related": ["text", "shuffle_id"]
+    },
+    "shuffle_id": {
+      "category": "multimodal",
+      "title": { "zh-TW": "打亂身分置換檢定 (Shuffle-ID Audit)", "zh-CN": "打乱身份置换检定 (Shuffle-ID Audit)", "en": "Shuffle-ID Permutation Audit" },
+      "short": {
+        "zh-TW": "將受試者身分與標籤隨機打亂後重跑評測，確認模型效能不會因資料洩漏或背景偏差而虛高。",
+        "zh-CN": "将受试者身份与标签随机打乱后重跑评测，确认模型效能不会因数据泄漏而虚高。",
+        "en": "Randomly shuffles participant-to-label alignments to confirm no data leakage or spurious background bias inflates accuracy."
+      },
+      "full": {
+        "zh-TW": "在嚴格無洩漏的管線下，打亂身分後的分類準確率應精確收斂至隨機猜測基準（如 4 分類為 25%）；若高於隨機基準，則立即警示資料切分或特徵處理存在洩漏漏洞。",
+        "zh-CN": "在严格无泄漏的管线下，打乱身份后的分类准确率应收敛至随机猜测基准（4 分类为 25%）。",
+        "en": "Under a leak-free pipeline, shuffled-ID accuracy must collapse to chance (e.g., 25% for 4 classes); any elevation exposes pipeline leakage."
+      },
+      "related": ["permutation", "group_disjoint_cv"]
+    },
+    "rf_model": {
+      "category": "ml",
+      "title": { "zh-TW": "Random Forest 隨機森林", "zh-CN": "Random Forest 随机森林", "en": "Random Forest" },
+      "short": {
+        "zh-TW": "結合多棵決策樹進行投票或平均的集成模型，同時支援分類與迴歸，抗雜訊能力強且能估計特徵重要度。",
+        "zh-CN": "结合多棵决策树进行投票或平均的集成模型，同时支持分类与回归，抗噪声能力强。",
+        "en": "An ensemble of decorrelated decision trees supporting both classification and regression, robust to noise with built-in feature importance."
+      },
+      "full": {
+        "zh-TW": "透過自助抽樣（Bagging）與隨機特徵子集建立多棵決策樹，有效降低單棵決策樹的高變異與過擬合風險。常用參數：樹數量（n_estimators，越多越穩定）與最大深度（max_depth，限制深度可抑制過擬合）。在 2D PCA 平面上會呈現階梯狀軸對齊的決策切割區域。",
+        "zh-CN": "通过自助抽样与随机特征子集建立多棵决策树，降低单棵树的过拟合风险。常用参数为树数量（n_estimators）与最大深度（max_depth）。",
+        "en": "Combines bagging and random feature subsampling across trees to reduce variance. Key hyperparameters: n_estimators and max_depth. Produces axis-aligned stepped decision boundaries in 2D PCA space."
+      },
+      "related": ["decision_tree", "gbdt_model", "overfitting"]
+    },
+    "gbdt_model": {
+      "category": "ml",
+      "title": { "zh-TW": "Gradient Boosting (GBDT 梯度提升樹)", "zh-CN": "Gradient Boosting (GBDT 梯度提升树)", "en": "Gradient Boosted Decision Trees (GBDT)" },
+      "short": {
+        "zh-TW": "透過序貫迭代讓每一棵新樹專門修正前一輪的預測殘差，在表格特徵資料上常具備極高預測精度。",
+        "zh-CN": "通过序贯迭代让每一棵新树专门修正前一轮的预测残差，在表格特征资料上具备极高预测精度。",
+        "en": "Sequentially trains shallow trees to correct residual errors of prior trees, delivering top accuracy on tabular features."
+      },
+      "full": {
+        "zh-TW": "相較於隨機森林的平行集成，GBDT 採逐步梯度下降方式降低誤差。關鍵超參數為迭代次數（n_estimators）、學習率（learning_rate，較小學習率配較多樹通常較穩健）與樹深度（max_depth，通常 2–4）。務必檢視第 1 部分的 Training vs. Validation 迭代誤差曲線以確認未在後期過擬合。",
+        "zh-CN": "GBDT 采用逐步梯度下降修正残差。关键参数为迭代次数、学习率与树深度，须观察第 1 部分的训练/验证误差曲线防止后期过拟合。",
+        "en": "Builds trees sequentially along the negative loss gradient. Key hyperparameters: n_estimators, learning_rate, max_depth (2–4). Always inspect the Part 1 Train vs. Validation iteration curve for overfitting."
+      },
+      "related": ["rf_model", "overfitting", "grid_search"]
+    },
+    "svm_model": {
+      "category": "ml",
+      "title": { "zh-TW": "SVM / SVR 支援向量機", "zh-CN": "SVM / SVR 支持向量机", "en": "Support Vector Machine (SVC / SVR)" },
+      "short": {
+        "zh-TW": "尋找能最大化類別間隔（Margin）的決策超平面，並透過 RBF 等核函數處理非線性邊界，特別適合中小樣本高維特徵。",
+        "zh-CN": "寻找能最大化类别间隔的决策超平面，并通过 RBF 等核函数处理非线性边界，特别适合中小样本高维特征。",
+        "en": "Finds the maximum-margin separating hyperplane using kernel tricks (RBF/linear/poly); excels on small-to-medium high-dimensional datasets."
+      },
+      "full": {
+        "zh-TW": "SVM 的決策邊界僅由最靠近邊界的少數關鍵樣本——「支援向量（Support Vectors，圖中以黃圈標出）」所決定。常用參數：懲罰係數 C（C 越大越不容忍訓練錯誤、邊界越彎曲，但也越易過擬合）與核函數 kernel（linear 為線性切割線、rbf 為非線性平滑邊界）。迴歸任務則自動切換為 SVR。",
+        "zh-CN": "SVM 的决策边界仅由少数关键样本（支持向量，黄圈标出）决定。常用参数为惩罚系数 C 与核函数 kernel（linear / rbf / poly）。",
+        "en": "Defined by boundary-adjacent Support Vectors (highlighted in yellow circles). Key parameters: C (margin softness) and kernel (linear vs. nonlinear RBF/poly). Automatically uses SVR for continuous targets."
+      },
+      "related": ["logreg_l2", "grid_search", "overfitting"]
+    },
+    "mlp_model": {
+      "category": "ml",
+      "title": { "zh-TW": "MLP 多層感知器神經網路", "zh-CN": "MLP 多层感知器神经网络", "en": "Multilayer Perceptron (MLP Neural Network)" },
+      "short": {
+        "zh-TW": "由多層全連接神經元與非線性激活函數構成的前饋神經網路，能學習高度非線性的特徵交互關係。",
+        "zh-CN": "由多层全连接神经元与非线性激活函数构成的前馈神经网络，能学习高度非线性的特征交互关系。",
+        "en": "A feedforward neural network with hidden layers and nonlinear activations capable of learning complex feature interactions."
+      },
+      "full": {
+        "zh-TW": "MLP 透過反向傳播在多個 Epoch 中迭代更新權重。常用參數：隱藏層結構（如 64,32 代表兩層分別為 64 與 32 個神經元）、學習率（learning_rate_init）與最大迭代輪數（max_iter）。因神經網路在小樣本下極易記住雜訊，第 1 部分特別繪製 Training Loss 與 Train vs. Validation 誤差曲線以直接判讀過擬合。",
+        "zh-CN": "MLP 通过反向传播迭代更新权重。常用参数为隐藏层结构、学习率与最大 Epochs。第 1 部分直接绘制训练/验证误差曲线以判读过拟合。",
+        "en": "Optimizes weights via backpropagation across epochs. Key parameters: hidden_layer_sizes (e.g., 64,32), learning_rate_init, max_iter. Part 1 plots epoch-by-epoch Train vs. Validation error to diagnose overfitting."
+      },
+      "related": ["overfitting", "gbdt_model", "grid_search"]
+    },
+    "knn_model": {
+      "category": "ml",
+      "title": { "zh-TW": "KNN 最近鄰演算法 (K-Nearest Neighbors)", "zh-CN": "KNN 最近邻算法 (K-Nearest Neighbors)", "en": "K-Nearest Neighbors (KNN)" },
+      "short": {
+        "zh-TW": "無需顯式訓練參數，直接尋找特徵空間中距離最近的 K 個樣本進行多數決分類或平均迴歸。",
+        "zh-CN": "无需显式训练参数，直接寻找特征空间中距离最近的 K 个样本进行多数决分类或平均回归。",
+        "en": "Non-parametric instance-based learner that predicts from the K closest training neighbors in standardized feature space."
+      },
+      "full": {
+        "zh-TW": "KNN 直觀且易於教學：K 值越小（如 K=1），決策邊界越曲折破碎、容易過擬合雜訊；K 值越大，邊界越平滑但可能欠擬合（高偏差）。權重可選 uniform（等權）或 distance（距離越近權重越高）。開啟 GridSearchCV 後可於第 1 部分檢視不同 K 值的偏差—變異權衡曲線。",
+        "zh-CN": "KNN 中 K 越小边界越曲折、易过拟合；K 越大越平滑。开启 GridSearchCV 可查看不同 K 值的偏差—变异权衡曲线。",
+        "en": "Small K yields complex, high-variance boundaries; large K yields smoother, higher-bias boundaries. Weights can be uniform or distance-weighted. Enable GridSearchCV to plot the K sensitivity curve."
+      },
+      "related": ["svm_model", "grid_search", "overfitting"]
+    },
+    "naive_bayes": {
+      "category": "ml",
+      "title": { "zh-TW": "Naive Bayes 樸素貝氏分類器", "zh-CN": "Naive Bayes 朴素贝叶斯分类器", "en": "Gaussian Naive Bayes" },
+      "short": {
+        "zh-TW": "基於貝氏定理與「特徵條件獨立」假設的機率分類模型（僅適用分類任務），計算極快且對小樣本非常友善。",
+        "zh-CN": "基于贝叶斯定理与“特征条件独立”假设的概率分类模型（仅适用分类任务），计算极快且对小样本友好。",
+        "en": "Probabilistic classifier (classification only) applying Bayes' theorem with class-conditional Gaussian feature distributions."
+      },
+      "full": {
+        "zh-TW": "高斯樸素貝氏為每個類別估計各特徵的常態分佈均值與變異數（呈現於第 1 部分條件機率密度圖），再相乘似然與先驗機率得出後驗分類機率。儘管特徵獨立假設在現實中常被放寬，在心理學小樣本分類基準上往往展現出人意料的穩健性。",
+        "zh-CN": "高斯朴素贝叶斯为每个类别估计各特征的正态分布，再结合先验概率计算后验分类概率，在小样本基准上表现稳健。",
+        "en": "Estimates per-class Gaussian likelihoods for each feature (shown in Part 1) and combines them with class priors. Despite the independence assumption, it is a fast, strong baseline for small-N psychology datasets."
+      },
+      "related": ["logreg_l2", "ece_calibration"]
+    },
+    "decision_tree": {
+      "category": "ml",
+      "title": { "zh-TW": "Decision Tree 決策樹", "zh-CN": "Decision Tree 决策树", "en": "Decision Tree" },
+      "short": {
+        "zh-TW": "透過一連串「若特徵 X > 門檻值」的條件分裂做出預測，可解釋性最高並可直接繪出完整規則樹圖。",
+        "zh-CN": "通过一连串“若特征 X > 阈值”的条件分裂做出预测，可解释性最高并可直接绘出规则树图。",
+        "en": "Predicts via human-readable if-then feature threshold splits, visualized directly as a tree diagram."
+      },
+      "full": {
+        "zh-TW": "決策樹依 Gini 不純度或資訊熵（Entropy）挑選最佳切分特徵與門檻。優點是規則透明易懂（第 1 部分直接顯示樹狀分裂結構）；缺點是深度過大時容易過擬合，因此常限制最大深度（max_depth = 3–5）或改用隨機森林／GBDT。",
+        "zh-CN": "决策树依 Gini 不纯度或信息熵挑选最佳切分特征，规则透明易懂，但深度过大时易过拟合。",
+        "en": "Splits nodes by maximizing Gini or Entropy purity gain. Highly interpretable (tree diagram rendered in Part 1), though deep single trees overfit easily—limit max_depth or use Random Forest / GBDT."
+      },
+      "related": ["rf_model", "gbdt_model"]
+    },
+    "logreg_l2": {
+      "category": "ml",
+      "title": { "zh-TW": "L2 Logistic Regression 羅吉斯迴歸", "zh-CN": "L2 Logistic Regression 逻辑回归", "en": "L2-Regularized Logistic Regression" },
+      "short": {
+        "zh-TW": "加上 L2 權重懲罰的線性機率分類模型（僅適用分類任務），是最標準、可解釋且不易過擬合的線性基準。",
+        "zh-CN": "加上 L2 权重惩罚的线性概率分类模型（仅适用分类任务），是最标准且不易过拟合的线性基准。",
+        "en": "Linear probabilistic classifier with L2 weight shrinkage (classification only); the gold-standard interpretable linear baseline."
+      },
+      "full": {
+        "zh-TW": "透過 Sigmoid / Softmax 函數將特徵線性組合映射為類別機率，並以正則化參數 C 控制懲罰強度（C 越小懲罰越強、權重越平滑）。在 2D PCA 平面上會呈現乾淨的直線切割邊界。",
+        "zh-CN": "通过 Softmax 映射为类别概率，正则化参数 C 越小惩罚越强，在 2D 平面呈现直线切割边界。",
+        "en": "Maps linear feature combinations to class probabilities via Softmax. Smaller C applies stronger L2 shrinkage; produces clean linear boundaries in 2D PCA space."
+      },
+      "related": ["ridge_lasso", "svm_model", "ece_calibration"]
+    },
+    "ridge_lasso": {
+      "category": "ml",
+      "title": { "zh-TW": "Ridge L2 線性正則化迴歸", "zh-CN": "Ridge L2 线性正则化回归", "en": "Ridge (L2-Regularized) Linear Regression" },
+      "short": {
+        "zh-TW": "專用於連續數值目標（僅適用迴歸任務）的 L2 正則化線性模型，有效解決多模態特徵間的多重共線性問題。",
+        "zh-CN": "专用于连续数值目标（仅适用回归任务）的 L2 正则化线性模型，有效解决特征间的多重共线性问题。",
+        "en": "L2-penalized linear regression (regression only) that stabilizes coefficients under multicollinearity."
+      },
+      "full": {
+        "zh-TW": "在最小平方法目標函數中加入 α·Σβ² 懲罰項：當 α 越大，迴歸係數越向 0 收縮，能顯著降低特徵高度相關時的估計變異，是連續心理分數預測最穩健的線性基準。",
+        "zh-CN": "在最小二乘目标中加入 α·Σβ² 惩罚项，有效降低多重共线性导致的估计变异。",
+        "en": "Adds an α·Σβ² penalty to OLS, shrinking correlated coefficients to curb variance—an essential linear baseline for continuous psychological scores."
+      },
+      "related": ["logreg_l2", "hierarchical_reg"]
+    },
+    "grid_search": {
+      "category": "ml",
+      "title": { "zh-TW": "GridSearchCV 自動網格尋優", "zh-CN": "GridSearchCV 自动网格寻优", "en": "GridSearchCV Hyperparameter Tuning" },
+      "short": {
+        "zh-TW": "以交叉驗證窮舉測試多組超參數組合（如不同 K、C、深度或樹數量），自動選出驗證表現最佳的參數設定。",
+        "zh-CN": "以交叉验证穷举测试多组超参数组合，自动选出验证表现最佳的参数设定。",
+        "en": "Systematically evaluates candidate hyperparameter combinations via cross-validation to select the best configuration."
+      },
+      "full": {
+        "zh-TW": "開啟 GridSearchCV 後，系統會在每個模型的預設參數網格內進行內部交叉驗證，找出 Macro-F1（分類）或 R²（迴歸）最高的超參數組合，並將最佳參數回報於第 2 部分報表，同時對 KNN / LogReg / Ridge 繪出超參數敏感度曲線。",
+        "zh-CN": "开启后系统会在参数网格内进行交叉验证，自动找出最佳超参数组合并回报于第 2 部分报表。",
+        "en": "Searches a predefined parameter grid via inner CV to maximize Macro-F1 (classification) or R² (regression), reporting best parameters in Part 2 and plotting sensitivity curves."
+      },
+      "related": ["overfitting", "group_disjoint_cv"]
+    },
+    "group_disjoint_cv": {
+      "category": "ml",
+      "title": { "zh-TW": "Group-Disjoint 嚴格分群交叉驗證", "zh-CN": "Group-Disjoint 严格分群交叉验证", "en": "Group-Disjoint Cross-Validation" },
+      "short": {
+        "zh-TW": "確保同一位受試者的所有資料不會同時出現在訓練集與測試集，徹底杜絕「認人而非認情緒」的身分洩漏。",
+        "zh-CN": "确保同一位受试者的所有资料不会同时出现在训练集与测试集，彻底杜绝身份泄漏。",
+        "en": "Ensures all recordings from the same participant stay strictly in either train or test folds, preventing identity leakage."
+      },
+      "full": {
+        "zh-TW": "在多模態心理學研究中，若同一受試者的多個片段散落於訓練與測試折，模型只要記住臉型或音色就能獲得虛高準確率。GroupKFold 強制依 participant_id 切分，評估的是模型對「全新未見受試者」的真實泛化能力。",
+        "zh-CN": "GroupKFold 强制依受试者 ID 切分，评估模型对“全新未见受试者”的真实泛化能力，避免认人作弊。",
+        "en": "Random splits leak speaker/face identity across folds. GroupKFold splits strictly by participant ID, measuring true generalization to unseen individuals."
+      },
+      "related": ["overfitting", "shuffle_id"]
+    },
+    "ece_calibration": {
+      "category": "ml",
+      "title": { "zh-TW": "機率校準 (ECE / AUROC)", "zh-CN": "概率校准 (ECE / AUROC)", "en": "Probability Calibration (ECE & AUROC)" },
+      "short": {
+        "zh-TW": "ECE 衡量模型「預測信心」與「實際正確率」的落差（越接近 0 越可靠）；AUROC 衡量整體排序區辨力（僅分類適用）。",
+        "zh-CN": "ECE 衡量模型“预测信心”与“实际正确率”的落差（越接近 0 越可靠）；AUROC 衡量整体排序区辨力。",
+        "en": "ECE measures alignment between predicted confidence and true accuracy (lower is better); AUROC measures ranking discrimination (classification only)."
+      },
+      "full": {
+        "zh-TW": "期望校準誤差（Expected Calibration Error, ECE）將預測機率分成 10 個區間，計算各區間平均信心與真實準確率的加權絕對差。在臨床與心理評估中，過度自信的模型（高準確率但高 ECE）風險極高。",
+        "zh-CN": "期望校准误差（ECE）计算各信心区间预测概率与真实准确率的加权绝对差，越低代表模型越诚实可靠。",
+        "en": "ECE bins predicted probabilities and measures the weighted gap between confidence and observed accuracy—crucial for trustworthy psychological/clinical decision support."
+      },
+      "related": ["logreg_l2", "naive_bayes"]
+    },
+    "overfitting": {
+      "category": "ml",
+      "title": { "zh-TW": "過擬合 (Overfitting) 與訓練曲線", "zh-CN": "过拟合 (Overfitting) 与训练曲线", "en": "Overfitting & Train/Validation Curves" },
+      "short": {
+        "zh-TW": "模型過度記憶訓練資料的隨機雜訊，導致訓練誤差持續下降但驗證誤差反而上升的現象。",
+        "zh-CN": "模型过度记忆训练资料的随机噪声，导致训练误差持续下降但验证误差反而上升的现象。",
+        "en": "Occurs when a model memorizes training noise, causing training error to drop while validation error rises."
+      },
+      "full": {
+        "zh-TW": "判斷過擬合最直覺的方式是比較第 1 部分的 Training 與 Validation 曲線：當兩條曲線出現明顯分叉（Training 分數接近 1.0 而 Validation 停滯或下滑），代表模型複雜度過高。對策包含降低樹深度、調小 C／調大 α、減少神經元數、提早停止（Early Stopping）或增加樣本。",
+        "zh-CN": "当 Training 与 Validation 曲线明显分叉代表发生过拟合。对策包括限制树深度、增强正则化、提早停止或增加样本。",
+        "en": "Diagnosed when Train and Validation curves diverge sharply. Remedies include stronger regularization, shallower trees, fewer epochs (early stopping), or more training data."
+      },
+      "related": ["mlp_model", "gbdt_model", "grid_search"]
+    },
+    "quadrant_2x2": {
+      "category": "ml",
+      "title": { "zh-TW": "2×2 雙維度連續轉分組 (Quadrant Split)", "zh-CN": "2×2 双维度连续转分组 (Quadrant Split)", "en": "2×2 Dual-Dimension Quadrant Split" },
+      "short": {
+        "zh-TW": "將兩個連續維度（如同理心 × 啟發感）依中位數切成四個象限組別，支援「對照既有實驗分組」或「衍生四分組標籤」雙模式。",
+        "zh-CN": "将两个连续维度依中位数切成四个象限组别，支持“对照既有实验分组”或“衍生四分组标签”双模式。",
+        "en": "Splits two continuous dimensions at their medians into 4 quadrants, supporting both external experimental ground-truth evaluation and derived 4-class target creation."
+      },
+      "full": {
+        "zh-TW": "心理學 2×2 因子設計常用於整合兩個正交連續指標（例如高同理＋高啟發 = 道德昇華 Moral Elevation）。本工具提供兩種嚴謹模式：(1) 指定既有真實實驗分組（先迴歸預測兩連續維度 → 中位數切四象限 → 對照原始實驗分組算 4×4 混淆矩陣）；(2) 以相同中位數邏輯建立衍生四分組欄位，並自動從特徵 X 中排除來源欄防止資料洩漏。",
+        "zh-CN": "提供两种模式：(1) 回归预测两连续维度后切四象限，对照既有真实实验分组；(2) 建立衍生四分组字段，并自动排除来源字段防数据泄漏。",
+        "en": "Supports two rigorous modes: (1) OOF regression of both continuous dims → median quadrant split → 4×4 confusion matrix vs. true experimental group; (2) derived 4-class column with automatic source-column anti-leakage exclusion."
+      },
+      "related": ["group_disjoint_cv", "rf_model", "knn_model"]
+    },
+    "kmeans_cluster": {
+      "category": "ml",
+      "title": { "zh-TW": "K-Means 無監督分群", "zh-CN": "K-Means 无监督分群", "en": "K-Means Clustering" },
+      "short": {
+        "zh-TW": "不需標籤 Y，自動將特徵空間中的樣本依歐氏距離劃分為 K 個群組，以手肘法與輪廓係數評估最佳 K 值。",
+        "zh-CN": "无需标签 Y，自动将特征空间中的样本依欧氏距离划分为 K 个群组，以手肘法与轮廓系数评估最佳 K 值。",
+        "en": "Unsupervised partitioning into K clusters by minimizing within-cluster variance, diagnosed via Elbow and Silhouette plots."
+      },
+      "full": {
+        "zh-TW": "K-Means 反覆更新質心與樣本歸屬直到收斂。輪廓係數（Silhouette Score，範圍 -1 至 +1）越高代表群內緊密、群間分離度越佳。第 3 部分會在 2D PCA 空間中繪出各群組與紅色 X 質心。",
+        "zh-CN": "K-Means 反复更新质心直到收敛，轮廓系数越高代表分群品质越佳。",
+        "en": "Iteratively assigns points to nearest centroids. Silhouette scores near +1 indicate dense, well-separated clusters, visualized in 2D PCA space."
+      },
+      "related": ["hierarchical_cluster", "dbscan_cluster", "pca_reduce"]
+    },
+    "hierarchical_cluster": {
+      "category": "ml",
+      "title": { "zh-TW": "階層式分群 (Hierarchical Clustering)", "zh-CN": "阶层式分群 (Hierarchical Clustering)", "en": "Hierarchical Agglomerative Clustering" },
+      "short": {
+        "zh-TW": "由下而上逐步合併最相似樣本並繪出樹狀圖（Dendrogram），直觀呈現不同層級的群組結構。",
+        "zh-CN": "由下而上逐步合并最相似样本并绘出树状图（Dendrogram），直观呈现不同层级的群组结构。",
+        "en": "Bottom-up merging of similar observations visualized as a Dendrogram revealing multi-scale cluster hierarchy."
+      },
+      "full": {
+        "zh-TW": "常用連結法包含 Ward（最小化群內變異，最常產出大小均勻的群組）、Complete（最大距離）與 Average（平均距離）。樹狀圖的垂直高度代表合併時的距離躍升，可輔助決定最佳切割群數 K。",
+        "zh-CN": "常用连结法包含 Ward、Complete 与 Average；树状图纵轴高度可辅助决定最佳切割群数 K。",
+        "en": "Linkage choices include Ward (variance-minimizing), Complete, and Average. Vertical branch heights in the Dendrogram guide the choice of K."
+      },
+      "related": ["kmeans_cluster", "dbscan_cluster"]
+    },
+    "dbscan_cluster": {
+      "category": "ml",
+      "title": { "zh-TW": "DBSCAN 密度分群與異常值偵測", "zh-CN": "DBSCAN 密度分群与异常值检测", "en": "DBSCAN Density Clustering" },
+      "short": {
+        "zh-TW": "依據樣本空間密度自動發現任意形狀的群組，並將低密度孤立樣本標記為離群點（Noise -1）。",
+        "zh-CN": "依据样本空间密度自动发现任意形状的群组，并将低密度孤立样本标记为离群点（Noise -1）。",
+        "en": "Discovers arbitrarily shaped clusters by point density and automatically flags sparse points as outliers (Noise -1)."
+      },
+      "full": {
+        "zh-TW": "無需事前指定群數 K，只需設定鄰域半徑（eps）與核心點最小樣本數（min_samples）。第 1 部分的 k-Distance 曲線拐點（手肘處）即是選擇理想 eps 的標準依據。",
+        "zh-CN": "无需事前指定 K，只需设定邻域半径 eps 与最小样本数 min_samples；第 1 部分 k-Distance 曲线拐点可辅助选取 eps。",
+        "en": "Requires no preset K—only neighborhood radius (eps) and min_samples. The knee of the Part 1 k-Distance curve guides eps selection."
+      },
+      "related": ["kmeans_cluster", "hierarchical_cluster"]
+    },
+    "pca_reduce": {
+      "category": "ml",
+      "title": { "zh-TW": "PCA 主成分降維 (Principal Component Analysis)", "zh-CN": "PCA 主成分降维 (Principal Component Analysis)", "en": "Principal Component Analysis (PCA)" },
+      "short": {
+        "zh-TW": "將高維相關特徵正交投影為少數互不相關的主成分（PC1、PC2...），保留最大資訊變異並繪製雙標圖（Biplot）。",
+        "zh-CN": "将高维相关特征正交投影为少数互不相关的主成分，保留最大信息变异并绘制双标图（Biplot）。",
+        "en": "Projects high-dimensional correlated features onto orthogonal principal components capturing maximum variance, visualized via a 2D Biplot."
+      },
+      "full": {
+        "zh-TW": "PCA 廣泛用於降維去共線性與高維資料視覺化。第 1 部分陡坡圖顯示各主成分解釋變異百分比與累計曲線（常以 80% 為門檻）；第 3 部分雙標圖（Biplot）同時繪出樣本點與原始特徵方向箭頭，方便解讀 PC1／PC2 的心理意義。",
+        "zh-CN": "第 1 部分陡坡图显示累计解释变异；第 3 部分双标图同时绘出样本点与特征方向箭头。",
+        "en": "Reduces dimensionality and removes collinearity. Part 1 plots individual/cumulative variance explained; Part 3 draws a Biplot overlaying sample positions with original feature loading vectors."
+      },
+      "related": ["efa_cfa", "kmeans_cluster"]
+    },
+    "q_learning": {
+      "category": "ml",
+      "title": { "zh-TW": "Tabular Q-Learning 強化學習", "zh-CN": "Tabular Q-Learning 强化学习", "en": "Tabular Q-Learning (RL)" },
+      "short": {
+        "zh-TW": "無模型強化學習演算法，透過試誤回饋與時序差分誤差（TD Error）迭代更新狀態—動作價值表 Q(s,a)。",
+        "zh-CN": "无模型强化学习算法，通过试误反馈与时序差分误差（TD Error）迭代更新状态—动作价值表 Q(s,a)。",
+        "en": "Model-free reinforcement learning updating state-action values Q(s,a) via trial-and-error rewards and temporal-difference (TD) errors."
+      },
+      "full": {
+        "zh-TW": "在計算精神醫學與認知心理學中，Q-Learning 是模擬人類回饋學習的基石：學習率 α 控制新經驗權重、折扣因子 γ 衡量對未來獎勵的重視度、探索率 ε 控制隨機探索比例。第 1 部分呈現回合獎勵上升與 TD-Error 下降之收斂曲線。",
+        "zh-CN": "在计算精神医学与认知心理学中，Q-Learning 用于模拟人类回馈学习：α 学习率、γ 折扣因子、ε 探索率。",
+        "en": "Foundational in computational psychiatry and cognitive modeling: learning rate α, discount factor γ, and exploration rate ε govern how agents adapt policies from reward feedback."
+      },
+      "related": ["multi_armed_bandit"]
+    },
+    "multi_armed_bandit": {
+      "category": "ml",
+      "title": { "zh-TW": "Multi-Armed Bandit 多臂吃角子老虎機", "zh-CN": "Multi-Armed Bandit 多臂老虎机", "en": "Multi-Armed Bandit (Exploration–Exploitation)" },
+      "short": {
+        "zh-TW": "模擬「探索未知選項（Exploration）」與「利用已知最佳選項（Exploitation）」權衡的經典決策模型，對比 ε-Greedy 與 UCB1。",
+        "zh-CN": "模拟“探索未知选项”与“利用已知最佳选项”权衡的经典决策模型，对比 ε-Greedy 与 UCB1。",
+        "en": "Classic sequential decision model balancing exploration vs. exploitation, comparing ε-Greedy and Upper Confidence Bound (UCB1)."
+      },
+      "full": {
+        "zh-TW": "ε-Greedy 以固定機率 ε 隨機探索、其餘時間選目前估計最高的選項；UCB1 則對嘗試次數較少、不確定性較高的選項加上信賴上界加成，通常能獲得更低的累計遺憾（Cumulative Regret）。",
+        "zh-CN": "ε-Greedy 以固定概率随机探索；UCB1 对不确定性高的选项加权探索，通常具有更低的累计遗憾（Regret）。",
+        "en": "ε-Greedy explores uniformly with probability ε, whereas UCB1 adds an uncertainty bonus to under-sampled arms, achieving lower cumulative regret."
+      },
+      "related": ["q_learning"]
+    },
+    "feature_verbalizer": {
+      "category": "llm",
+      "title": { "zh-TW": "非原生模態特徵轉文字 (Feature Verbalization)", "zh-CN": "非原生模态特征转文字 (Feature Verbalization)", "en": "Feature-to-Text Verbalization" },
+      "short": {
+        "zh-TW": "當目標大模型不原生支援某模態（如生理 HRV、熱成像、眼動或純文本模型的視覺）時，先提取單模態特徵並轉譯為標準化心理學自然語言餵入大模型。",
+        "zh-CN": "当目标大模型不原生支持某模态时，先提取单模态特征并转译为标准化心理学自然语言喂入大模型。",
+        "en": "Converts numerical unimodal features from non-native modalities (e.g., HRV, thermal, eye-tracking) into z-scored natural-language descriptions for LLM reasoning."
+      },
+      "full": {
+        "zh-TW": "大多數商業與開源 MLLM 原生僅接受文字、圖片或音訊，無法直接讀取紅外熱成像、rPPG 心搏或眼動座標。PsychAI 的 FeatureVerbalizer 會自動計算各特徵相對於樣本基準的 z 分數（如「明顯偏高 z=+1.2」），並以結構化文字段落注入 Prompt，使跨模態生理與行為線索能與原生模態無縫整合。",
+        "zh-CN": "PsychAI 的 FeatureVerbalizer 自动计算各特征的标准化 z 分数并转写为自然语言段落注入 Prompt，使生理与行为线索可无缝融入大模型推理。",
+        "en": "Bridges the modality gap for MLLMs: PsychAI's FeatureVerbalizer standardizes participant features against cohort baselines (z-scores) and translates them into concise psychological prose injected directly into the LLM prompt."
+      },
+      "related": ["zero_shot", "knowledge_inj", "thermal", "cardiac"]
+    },
+    "zero_shot": {
+      "category": "llm",
+      "title": { "zh-TW": "Zero-Shot 直接推理", "zh-CN": "Zero-Shot 直接推理", "en": "Zero-Shot Inference" },
+      "short": {
+        "zh-TW": "不提供範例也不注入額外理論，直接將受試者多模態證據交給大模型進行分類，作為所有進階策略的基準線。",
+        "zh-CN": "不提供范例也不注入额外理论，直接将受试者多模态证据交给大模型分类，作为所有进阶策略的基准线。",
+        "en": "Direct classification from multimodal evidence without examples or injected theory; serves as the foundational LLM baseline."
+      },
+      "full": {
+        "zh-TW": "Zero-Shot 衡量大模型本身預訓練所具備的情感理解先驗能力，並作為驗證 CoT、Knowledge Injection、Few-Shot 與 Agentic 策略是否帶來顯著增益的比較起點。",
+        "zh-CN": "Zero-Shot 衡量大模型预训练的情感理解先验能力，是验证各类增强策略增益的基准起点。",
+        "en": "Establishes the model's pretrained affective baseline against which CoT, Knowledge Injection, Few-Shot, and Agentic gains are measured."
+      },
+      "related": ["cot", "knowledge_inj", "agentic"]
+    },
+    "cot": {
+      "category": "llm",
+      "title": { "zh-TW": "Chain-of-Thought (CoT 思維鏈推理)", "zh-CN": "Chain-of-Thought (CoT 思维链推理)", "en": "Chain-of-Thought (CoT) Prompting" },
+      "short": {
+        "zh-TW": "引導大模型先分步驟逐一檢視各模態線索並寫出推論過程，最後再輸出結構化分類結論。",
+        "zh-CN": "引导大模型先分步骤逐一检视各模态线索并写出推论过程，最后再输出结构化分类结论。",
+        "en": "Prompts the LLM to reason step-by-step across each modality before committing to a final classification."
+      },
+      "full": {
+        "zh-TW": "CoT 讓模型先展開「視覺線索 → 語音與文本線索 → 生理線索 → 整合判斷」的中間推理步驟，有助於提升複雜情緒（如區分同情與道德昇華）的判別透明度，但會略微增加輸出 Token 成本。",
+        "zh-CN": "CoT 展开中间推理步骤以提升复杂情绪的判别透明度，但会略微增加输出 Token 成本。",
+        "en": "Elicits explicit intermediate reasoning across visual, vocal, verbal, and physiological channels, improving transparency on subtle affective distinctions."
+      },
+      "related": ["zero_shot", "knowledge_inj", "agentic"]
+    },
+    "knowledge_inj": {
+      "category": "llm",
+      "title": { "zh-TW": "Knowledge Injection 領域知識注入", "zh-CN": "Knowledge Injection 领域知识注入", "en": "Domain Knowledge Injection" },
+      "short": {
+        "zh-TW": "在 Prompt 中明確注入心理學構念定義、理論判準與研究假設，對齊大模型的分類標準與學術定義。",
+        "zh-CN": "在 Prompt 中明确注入心理学构念定义、理论判准与研究假设，对齐大模型的分类标准与学术定义。",
+        "en": "Injects explicit psychological construct definitions, FACS/prosodic criteria, and study hypotheses into the prompt to align model judgments."
+      },
+      "full": {
+        "zh-TW": "大模型對日常情緒詞彙的理解常與嚴謹心理學操作型定義存在落差（例如把「感動」與「同情」混為一談）。領域知識注入透過明確區辨各構念的行為指標，常能以極低成本帶來顯著準確率提升。",
+        "zh-CN": "通过明确区辨各心理学构念的行为指标，常能以极低成本带来显著准确率提升。",
+        "en": "Bridges everyday language and rigorous operational definitions (e.g., distinguishing moral elevation from sympathy), often delivering substantial accuracy gains at minimal token cost."
+      },
+      "related": ["zero_shot", "cot", "few_shot"]
+    },
+    "few_shot": {
+      "category": "llm",
+      "title": { "zh-TW": "Few-Shot 少樣本檢索示範", "zh-CN": "Few-Shot 少样本检索示范", "en": "Few-Shot In-Context Learning" },
+      "short": {
+        "zh-TW": "在 Prompt 中附上少數來自其他受試者的標註範例（嚴格排除目標受試者防洩漏），協助模型校準判斷尺度。",
+        "zh-CN": "在 Prompt 中附上少数来自其他受试者的标注范例（严格排除目标受试者防泄漏），协助模型校准判断尺度。",
+        "en": "Supplies a handful of labeled examples from distinct participants inside the prompt to calibrate decision boundaries."
+      },
+      "full": {
+        "zh-TW": "情境學習（In-Context Learning）讓模型在不更新權重的情況下快速適應特定任務風格與標籤分佈；必須嚴格確保示範範例與受測受試者完全隔離。",
+        "zh-CN": "在不更新权重的情况下快速适应任务风格与标签分布，须确保示范与受测受试者完全隔离。",
+        "en": "Adapts the model to task nuances without weight updates; examples must always be participant-disjoint from the test case."
+      },
+      "related": ["knowledge_inj", "group_disjoint_cv"]
+    },
+    "agentic": {
+      "category": "llm",
+      "title": { "zh-TW": "Agentic 多代理反思協作推理", "zh-CN": "Agentic 多代理反思协作推理", "en": "Agentic Multi-Role Reasoning" },
+      "short": {
+        "zh-TW": "以多角色協作協議（模態稽核者 → 跨模態綜合者 → 信心校準裁判）處理模態衝突並自我反思修正，效能最強但成本較高。",
+        "zh-CN": "以多角色协作协议处理模态冲突并自我反思修正，效能最强但成本较高。",
+        "en": "Orchestrates specialized reasoning roles (Modality Auditor → Cross-Modal Synthesizer → Calibration Judge) to resolve cross-modal conflicts."
+      },
+      "full": {
+        "zh-TW": "當不同模態給出矛盾訊號（例如受試者口頭平淡但眼角與語氣顯露感動）時，單輪推理容易受單一顯著模態主導。Agentic 協議透過分工稽核、衝突辯證與信心校準，能顯著超越單輪 Zero-Shot 與 CoT。",
+        "zh-CN": "当不同模态出现矛盾信号时，Agentic 协议通过分工稽核、冲突辩证与信心校准显著超越单轮推理。",
+        "en": "When channels conflict (e.g., restrained speech paired with warm facial/prosodic cues), structured multi-role auditing and calibration outperforms single-pass prompting."
+      },
+      "related": ["cot", "knowledge_inj", "feature_verbalizer"]
+    },
+    "lora_sft": {
+      "category": "llm",
+      "title": { "zh-TW": "LoRA SFT 低秩參數微調", "zh-CN": "LoRA SFT 低秩参数微调", "en": "LoRA Supervised Fine-Tuning" },
+      "short": {
+        "zh-TW": "僅限「本地＋開源」模型：凍結主幹權重並只訓練少量低秩適配矩陣，以較低顯存微調專屬領域模型。",
+        "zh-CN": "仅限“本地+开源”模型：冻结主干权重并只训练少量低秩适配矩阵，以较低显存微调专属领域模型。",
+        "en": "Local + Open-Source models only: freezes base weights and trains compact low-rank adapter matrices for domain adaptation."
+      },
+      "full": {
+        "zh-TW": "商業閉源 API 或 CLI 無法存取模型權重，因此本工具透過雙軸模型分類自動將 LoRA SFT 鎖定為僅在「本地＋開源」模型（如本地 本地或遠端 GPU 伺服器 上的 Qwen2.5-Omni）時啟用。",
+        "zh-CN": "仅在“本地+开源”模型时启用，保护数据隐私且 API 费用为 $0.00。",
+        "en": "Requires direct weight access, so PsychAI automatically enables LoRA SFT only when a Local + Open-Source model is selected."
+      },
+      "related": ["head_ft", "model_origin_openness"]
+    },
+    "head_ft": {
+      "category": "llm",
+      "title": { "zh-TW": "Head-FT 凍結隱狀態探針微調", "zh-CN": "Head-FT 冻结隐状态探针微调", "en": "Head-FT (Frozen Hidden-State Linear Probe)" },
+      "short": {
+        "zh-TW": "僅限「本地＋開源」模型：抽取開源 MLLM 最後一層隱藏表徵向量，在其上訓練輕量分類頭，在小樣本上比全量微調更不易過擬合。",
+        "zh-CN": "仅限“本地+开源”模型：抽取开源 MLLM 最后一层隐藏表征向量，在其上训练轻量分类头，小样本下更不易过拟合。",
+        "en": "Local + Open-Source models only: trains a lightweight linear/MLP head atop frozen MLLM hidden states—fast and resistant to small-N overfitting."
+      },
+      "full": {
+        "zh-TW": "Head-FT 既保留了開源多模態大模型的豐富語義表徵，又將可訓練參數壓縮到極少，在 N=100 左右的心理學實驗樣本上往往比 LoRA 更穩定且訓練只需數秒。",
+        "zh-CN": "保留大模型表征同时压缩可训练参数，在 N=100 左右的心理学实验样本上常比 LoRA 更稳定。",
+        "en": "Combines rich pretrained MLLM representations with minimal trainable parameters, often outperforming LoRA on small psychological cohorts (N ≈ 100)."
+      },
+      "related": ["lora_sft", "model_origin_openness"]
+    },
+    "model_origin_openness": {
+      "category": "llm",
+      "title": { "zh-TW": "大模型雙軸分類（操作來源 × 開放性）", "zh-CN": "大模型双轴分类（操作来源 × 开放性）", "en": "2-Axis LLM Taxonomy (Origin × Openness)" },
+      "short": {
+        "zh-TW": "同時依「操作來源（API / CLI / 本地）」決定計費與連線，並依「開放性（開源 / 專有）」決定是否支援權重微調（LoRA / Head-FT）。",
+        "zh-CN": "同时依“操作来源（API / CLI / 本地）”决定计费与连线，并依“开放性（开源 / 专有）”决定是否支持权重微调。",
+        "en": "Classifies models along two orthogonal axes: Access Origin (API / CLI / Local) for billing/routing and Openness (Open-Source / Proprietary) for fine-tuning eligibility."
+      },
+      "full": {
+        "zh-TW": "API 按百萬 Token 依官方定價表計費；CLI（Antigravity / Claude Code / Codex）與本地 GPU（Ollama / vLLM / SSH）皆為 $0.00 額外 API 費。唯有同時具備「本地 ＋ 開源」雙特性的模型才會解鎖 LoRA SFT 與 Head-FT。",
+        "zh-CN": "API 按官方定价计费，CLI 与本地 GPU 额外 API 费为 $0.00；唯有“本地+开源”模型解锁 LoRA 與 Head-FT。",
+        "en": "API models are costed via official per-1M-token rate cards; CLI subscriptions and Local GPUs incur $0.00 API cost. Only Local + Open-Source models unlock LoRA SFT and Head-FT."
+      },
+      "related": ["lora_sft", "head_ft"]
+    },
+    "elo_hypothesis": {
+      "category": "research",
+      "title": { "zh-TW": "假設 Elo 錦標賽排序", "zh-CN": "假设 Elo 锦标赛排序", "en": "Hypothesis Elo Tournament" },
+      "short": {
+        "zh-TW": "借鑑西洋棋 Elo 等級分機制，由多模型兩兩交叉評比研究假設的創新性、可檢驗性與理論嚴謹度。",
+        "zh-CN": "借鉴象棋 Elo 等级分机制，由多模型两两交叉评比研究假设的创新性、可检验性与理论严谨度。",
+        "en": "Uses pairwise Elo rating tournaments across multiple models to rank candidate research hypotheses by novelty and testability."
+      },
+      "full": {
+        "zh-TW": "避免單一模型打分偏誤，透過多輪兩兩對決篩選出最具發表潛力的研究假設，並確保每條假設遵循單一因果槽與可操作檢驗準則。",
+        "zh-CN": "通过多轮两两对决筛选最具发表潜力的研究假设，避免单一模型偏误。",
+        "en": "Mitigates single-model bias by running pairwise comparisons to surface the most publishable, falsifiable hypotheses."
+      },
+      "related": ["power_analysis", "apa7_reporting"]
+    },
+    "power_analysis": {
+      "category": "research",
+      "title": { "zh-TW": "統計檢定力分析 (Power Analysis)", "zh-CN": "统计检定力分析 (Power Analysis)", "en": "Statistical Power Analysis" },
+      "short": {
+        "zh-TW": "於實驗收案前依據預期效果量、顯著水準 α=.05 與目標檢定力（通常 1-β ≥ .80）估算所需最小樣本數 N。",
+        "zh-CN": "于实验收案前依据预期效应量、显著水准 α=.05 与目标检定力估算所需最小样本数 N。",
+        "en": "Estimates minimum required sample size N prior to data collection given expected effect size, α = .05, and target power (≥ .80)."
+      },
+      "full": {
+        "zh-TW": "事前檢定力分析（A Priori Power Analysis）是頂刊與 OSF 預註冊的必要項目，防止因樣本數不足造成偽陰性（Type II Error）或效果量高估。",
+        "zh-CN": "事前检定力分析是顶刊与 OSF 预注册的必要项目，防止样本不足导致假阴性。",
+        "en": "Required for OSF preregistration and top journals to prevent underpowered designs and inflated effect-size estimates."
+      },
+      "related": ["anova_lmm", "elo_hypothesis"]
+    },
+    "apa7_reporting": {
+      "category": "research",
+      "title": { "zh-TW": "APA 7 統計與論文報告規範", "zh-CN": "APA 7 统计与论文报告规范", "en": "APA 7th Edition Reporting Standards" },
+      "short": {
+        "zh-TW": "美國心理學會第 7 版格式：統計符號斜體、精確報告 p 值與效果量及 95% CI，且論文正文不使用粗體強調。",
+        "zh-CN": "美国心理学会第 7 版格式：精确报告 p 值、效应量与 95% CI，且论文正文不使用粗体强调。",
+        "en": "APA 7th guidelines: report exact p-values, effect sizes, and 95% CIs with clean prose (no boldface emphasis in manuscript body)."
+      },
+      "full": {
+        "zh-TW": "每張分析卡片第 3 部分皆自動產出符合 APA 7 規範的英文參考報告句，並於階段 5 論文撰寫時嚴格遵守「零幻覺數據綁定、全文禁用粗體、參考文獻 DOI 實核」三項最高標準。",
+        "zh-CN": "每张分析卡片自动产出符合 APA 7 规范的英文参考报告句，并于论文撰写时严格绑定真实数据。",
+        "en": "Every analysis card's Part 3 generates an APA 7 sentence grounded in real computed statistics, carried directly into Stage 5 manuscript drafting."
+      },
+      "related": ["anova_lmm", "bootstrap"]
+    },
+    "openscientist_falsify": {
+      "category": "research",
+      "title": {
+        "zh-TW": "OpenScientist 科學證偽與假設證據樹 (4.3)",
+        "zh-CN": "OpenScientist 科学证伪与假设证据树 (4.3)",
+        "en": "OpenScientist Falsification & Hypothesis Evidence Tree (4.3)"
+      },
+      "short": {
+        "zh-TW": "整合開源科研框架 OpenScientist 之核心嚴謹度引擎：透過真實標籤置換「陰性對照實驗」與反假設挑戰，檢驗你的研究發現是否真能抵抗偶然雜訊與捷徑偏差，並自動更新 H1–Hn 假設證據樹。",
+        "zh-CN": "整合开源科研框架 OpenScientist 之核心严谨度引擎：通过真实标签置换“阴性对照实验”与反假设挑战，检验你的研究发现是否真能抵抗偶然噪声与捷径偏差，并自动更新 H1–Hn 假设证据树。",
+        "en": "Integrates the OpenScientist scientific rigor framework: runs real label-permutation negative controls and counter-hypothesis challenges to verify whether findings survive chance noise, syncing results into the H1–Hn evidence tree."
+      },
+      "full": {
+        "zh-TW": "【工具來源與設計理念】\n本模組（階段 4.3）直接整合並改編自開源自動化科研框架 OpenScientist 的科學證偽（Falsification）與知識狀態追蹤（Knowledge State）架構，專門用來防止 AI 輔助研究陷入「只找支持證據的確認偏誤（Confirmation Bias）」與資料洩漏陷阱。\n\n【四大核心功能】\n1. 真實置換陰性對照實驗（Permutation Negative Control）：固定特徵矩陣並隨機置換目標標籤（或分組）執行 20–300 次重算，比較真實模型分數與隨機虛無分佈（Null Distribution），計算精確置換檢定 p_perm。若 p_perm < .05，證明模型學到的是真實信號而非資料洩漏或過擬合。\n2. 反假設與替代解釋挑戰（Counter-Hypothesis Audit）：強制大模型扮演嚴格審稿人，依據 master_results.json 與陰性對照結果主動提出混淆變項、樣本選擇偏差或過擬合等替代解釋。\n3. 假設證據樹同步（Hypothesis Evidence Tree）：逐條將階段 1 鎖定的 H1–Hn 標記為「支持（Supported）」、「部分支持（Partial）」或「證偽／證據不足（Refuted / Inconclusive）」，並附真實統計依據。\n4. 停止準則判定（Stopping Verdict）：綜合評估現有證據是否足以進入階段 5 論文撰寫，或建議補充特定對照實驗。\n\n【心理學與計算社會科學實務建議】\n建議在完成 4.1 數據分析後、進入階段 5 撰寫結果前執行一次 4.3 證偽檢驗；若審稿人質疑「小樣本機器學習是否過擬合」，直接附上此處的置換檢定 p_perm 即可大幅提升說服力。",
+        "zh-CN": "【工具来源与设计理念】\n本模块（阶段 4.3）直接整合并改编自开源自动化科研框架 OpenScientist 的科学证伪（Falsification）与知识状态追踪（Knowledge State）架构，专门用来防止 AI 辅助研究陷入“只找支持证据的确认偏误（Confirmation Bias）”与数据泄漏陷阱。\n\n【四大核心功能】\n1. 真实置换阴性对照实验（Permutation Negative Control）：固定特征矩阵并随机置换目标标签（或分组）执行 20–300 次重算，比较真实模型分数与随机零分布（Null Distribution），计算精确置换检定 p_perm。若 p_perm < .05，证明模型学到的是真实信号而非数据泄漏或过拟合。\n2. 反假设与替代解释挑战（Counter-Hypothesis Audit）：强制大模型扮演严格审稿人，依据 master_results.json 与阴性对照结果主动提出混淆变量、样本选择偏差或过拟合等替代解释。\n3. 假设证据树同步（Hypothesis Evidence Tree）：逐条将阶段 1 锁定的 H1–Hn 标记为“支持（Supported）”、“部分支持（Partial）”或“证伪/证据不足（Refuted / Inconclusive）”，并附真实统计依据。\n4. 停止准则判定（Stopping Verdict）：综合评估现有证据是否足以进入阶段 5 论文撰写，或建议补充特定对照实验。\n\n【心理学与计算社会科学实务建议】\n建议在完成 4.1 数据分析后、进入阶段 5 撰写结果前执行一次 4.3 证伪检验；若审稿人质疑“小样本机器学习是否过拟合”，直接附上此处的置换检定 p_perm 即可大幅提升说服力。",
+        "en": "[Origin & Architecture]\nStage 4.3 integrates the scientific falsification and knowledge-state tracking workflow from the open-source OpenScientist framework, designed to guard AI-assisted research against confirmation bias, overfitting, and data leakage.\n\n[Four Core Capabilities]\n1. Permutation Negative Control: Randomly permutes target labels (20–300 iterations) to construct an empirical null distribution and compute an exact permutation p-value (p_perm), verifying that observed predictive performance significantly exceeds chance.\n2. Counter-Hypothesis Challenge: Prompts an adversarial LLM reviewer to propose plausible confounds, shortcut features, or alternative explanations grounded in master_results.json.\n3. Hypothesis Evidence Tree: Updates each Stage 1 hypothesis (H1–Hn) with a transparent status (Supported / Partial / Refuted) linked to real computed metrics.\n4. Stopping Verdict: Advises whether empirical evidence is sufficient to proceed to Stage 5 manuscript drafting or if additional control analyses are needed."
+      },
+      "related": ["elo_hypothesis", "bootstrap", "apa7_reporting"]
+    },
+    "paperpush_audit": {
+      "category": "research",
+      "title": {
+        "zh-TW": "PaperPush 投稿前合規體檢與 .sub 打包 (5.5)",
+        "zh-CN": "PaperPush 投稿前合规体检与 .sub 打包 (5.5)",
+        "en": "PaperPush Pre-Submission Audit & .sub Bundle (5.5)"
+      },
+      "short": {
+        "zh-TW": "整合開源學術出版工具包 PaperPush：針對 90+ 頂刊與會議規範，自動掃描雙盲外洩風險、AI 寫作殘留痕跡、圖片 300 DPI 解析度，並產生標準化 .sub 投稿元數據包與無利益衝突推薦審稿人。",
+        "zh-CN": "整合开源学术出版工具包 PaperPush：针对 90+ 顶刊与会议规范，自动扫描双盲外泄风险、AI 写作残留痕迹、图片 300 DPI 分辨率，并生成标准化 .sub 投稿元数据包与无利益冲突推荐审稿人。",
+        "en": "Integrates the open-source PaperPush scientific publishing toolkit: validates manuscripts against 90+ journal/conference profiles for double-blind leaks, AI residue, 300-DPI figures, .sub metadata bundles, and conflict-free reviewers."
+      },
+      "full": {
+        "zh-TW": "【工具來源與設計理念】\n本模組（階段 5.5）整合自開源科學出版工具包「PaperPush: A Toolkit and AI Companion for Scientific Publishing」，旨在於正式上傳期刊投稿系統前完成自動化技術審查（Technical Check），大幅降低因格式疏漏、雙盲外洩或圖片模糊而遭 Desk Reject 的風險。\n\n【五大核心功能】\n1. 90+ 期刊與會議規範體檢：內建心理學、人機互動、情感計算與電腦科學等 90 餘個期刊／會議規則（如 CHB、CHI、NeurIPS、Nature 系列、APA 等），檢查字數、摘要結構與必備聲明。\n2. 雙盲匿名洩漏掃描（Double-Blind Leak Scan）：自動偵測稿件正文、頁首頁尾與超連結中是否殘留作者姓名、機構、電子郵件、本機路徑或未匿名 GitHub 網址。\n3. AI 殘留與學術用語檢查：掃描常見 AI 套話、未替換的佔位符（如 [Insert Figure X]、TODO）及排版殘留。\n4. 300 DPI 圖表品質檢核與 .sub 元數據打包：檢查專案 outputs/figures/ 圖檔解析度是否符合出版印刷標準，並一鍵自動填充與輸出標準化 .sub 投稿設定檔。\n5. 無利益衝突推薦審稿人檢索（OpenAlex）：依據論文標題與摘要自動從 OpenAlex 檢索近五年領域專家，並自動排除共同作者與同機構學者，提供可直接填入投稿系統的審稿人名單。\n\n【與 5.6 投稿全套文件的分工】\n建議先於 5.5 完成技術合規體檢與修正所有 Fail/Warn 項目，再進入 5.6 一鍵產出各出版社系統欄位（Cover Letter、Highlights、CRediT、OSF/GitHub 復現包說明）進行最終提交。",
+        "zh-CN": "【工具来源与设计理念】\n本模块（阶段 5.5）整合自开源科学出版工具包“PaperPush: A Toolkit and AI Companion for Scientific Publishing”，旨在正式上传期刊投稿系统前完成自动化技术审查（Technical Check），大幅降低因格式疏漏、双盲外泄或图片模糊而遭 Desk Reject 的风险。\n\n【五大核心功能】\n1. 90+ 期刊与会议规范体检：内置心理学、人机交互、情感计算与计算机科学等 90 余个期刊/会议规则（如 CHB、CHI、NeurIPS、Nature 系列、APA 等），检查字数、摘要结构与必备声明。\n2. 双盲匿名泄漏扫描（Double-Blind Leak Scan）：自动侦测稿件正文、页眉页脚与超链接中是否残留作者姓名、机构、电子邮件、本机路径或未匿名 GitHub 网址。\n3. AI 残留与学术用语检查：扫描常见 AI 套话、未替换的占位符（如 [Insert Figure X]、TODO）及排版残留。\n4. 300 DPI 图表品质检核与 .sub 元数据打包：检查项目 outputs/figures/ 图档分辨率是否符合出版印刷标准，并一键自动填充与输出标准化 .sub 投稿配置文件。\n5. 无利益冲突推荐审稿人检索（OpenAlex）：依据论文标题与摘要自动从 OpenAlex 检索近五年领域专家，并自动排除共同作者与同机构学者，提供可直接填入投稿系统的审稿人名单。\n\n【与 5.6 投稿全套文件的分工】\n建议先于 5.5 完成技术合规体检与修正所有 Fail/Warn 项目，再进入 5.6 一键产出各出版社系统栏位（Cover Letter、Highlights、CRediT、OSF/GitHub 复现包说明）进行最终提交。",
+        "en": "[Origin & Architecture]\nStage 5.5 integrates 'PaperPush: A Toolkit and AI Companion for Scientific Publishing', providing automated pre-submission technical screening to prevent avoidable desk rejections.\n\n[Five Core Capabilities]\n1. 90+ Venue Profiles: Validates word limits, abstract requirements, and mandatory disclosures against major psychology, HCI, affective computing, and CS venues.\n2. Double-Blind Leak Scanner: Detects author names, affiliations, emails, local file paths, or non-anonymized GitHub URLs.\n3. AI-Residue & Placeholder Audit: Flags unresolved placeholders ([Insert Figure X], TODO) and overused AI prose markers.\n4. 300-DPI Figure Check & .sub Metadata Bundle: Verifies figure resolution in outputs/figures/ and exports a structured .sub metadata file.\n5. Conflict-Free Reviewer Finder (OpenAlex): Queries OpenAlex using your title and abstract while excluding co-authors to suggest qualified, non-conflicted reviewers."
+      },
+      "related": ["apa7_reporting", "openscientist_falsify"]
+    },
+    "micro_expression": {
+      "category": "unimodal",
+      "title": {
+        "zh-TW": "微表情識別 (Micro-Expression Recognition)",
+        "zh-CN": "微表情识别 (Micro-Expression Recognition)",
+        "en": "Micro-Expression Recognition & Spotting"
+      },
+      "short": {
+        "zh-TW": "偵測持續時間極短（40–500 毫秒）且難以自主壓抑的瞬間面部肌肉微動作，透過光流應變（Optical Strain）與起始–峰值–消退（Onset–Apex–Offset）捕捉真實潛在情緒。",
+        "zh-CN": "侦测持续时间极短（40–500 毫秒）且难以自主压抑的瞬间面部肌肉微动作，通过光流应变（Optical Strain）与起始–峰值–消退（Onset–Apex–Offset）捕捉真实潜在情绪。",
+        "en": "Spots involuntary, ultra-brief (40–500 ms) facial muscle movements via dense optical flow, optical strain, and onset–apex–offset dynamics to uncover concealed or suppressed emotions."
+      },
+      "full": {
+        "zh-TW": "【心理學意義】\n與一般持續 0.5–4 秒的宏表情（Macro-Expression）不同，微表情（Ekman & Friesen, 1969）僅持續 40–500 毫秒，常出現於個體試圖壓抑、掩飾或偽裝真實情緒的瞬間，廣泛應用於情感計算、臨床心理評估、面談壓力偵測與高風險情境研判。\n\n【本系統實算演算法（CASME II / SAMM 標準思路）】\n1. 人臉對齊與全域頭部去運動（Median Flow Subtraction）：自動定位人臉並扣除頭部整體平移，純化細微面部肌肉位移。\n2. 密集光流與光流應變（Farneback Dense Optical Flow & Optical Strain）：計算眉額區（AU1/2/4）、眼頰區（AU6/9）與口鼻區（AU12/15/20）的像素位移與形變應變率。\n3. 起始–峰值–消退偵測（Onset–Apex–Offset Spotting）：自動標記持續 ≤ 500 ms 的瞬態高能波峰，萃取 18 項微表情指標（出現次數、每分鐘頻率、平均持續毫秒數、峰值應變、上下臉比例、左右半臉不對稱性與壓抑衰減指數）匯出至 micro_expression_features.csv，並可接入多模態融合。",
+        "zh-CN": "【心理学意义】\n与一般持续 0.5–4 秒的宏表情（Macro-Expression）不同，微表情（Ekman & Friesen, 1969）仅持续 40–500 毫秒，常出现于个体试图压抑、掩饰或伪装真实情绪的瞬间，广泛应用于情感计算、临床心理评估与访谈压力侦测。\n\n【本系统实算算法（CASME II / SAMM 标准思路）】\n1. 人脸对齐与全域头部去运动：自动定位人脸并扣除头部整体平移，纯化细微面部肌肉位移。\n2. 密集光流与光流应变（Farneback Optical Flow & Optical Strain）：计算眉额区、眼颊区与口鼻区的像素位移与形变应变率。\n3. 起始–峰值–消退侦测（Onset–Apex–Offset Spotting）：自动标记持续 ≤ 500 ms 的瞬态波峰，萃取 18 项微表情指标导出至 micro_expression_features.csv，并可接入多模态融合。",
+        "en": "[Psychological Basis]\nUnlike macro-expressions (0.5–4 s), micro-expressions (Ekman & Friesen, 1969) last only 40–500 ms and occur involuntarily when individuals conceal or suppress true feelings.\n\n[Computational Pipeline]\n1. Face ROI alignment with global head-motion subtraction.\n2. Farneback dense optical flow & optical strain across Upper (Brow), Mid (Eye/Cheek), and Lower (Mouth) FACS regions.\n3. Automatic Onset–Apex–Offset spotting (<= 500 ms) extracting 18 features (burst count, rate/min, duration ms, peak strain, upper/lower ratio, left-right hemiface asymmetry, suppression index) exported to micro_expression_features.csv for univariate & multimodal analysis."
+      },
+      "related": ["au12", "au06", "au04"]
+    }
+  }
+}

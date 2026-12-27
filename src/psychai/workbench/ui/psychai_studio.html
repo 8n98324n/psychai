@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PsychAI Scientist — 全自動心理研究 AI 全流程工作台</title>
+  <link rel="stylesheet" href="psychai_theme.css" />
+</head>
+<body>
+
+<header>
+  <div class="brand-wrap">
+    <h1>🧠 PsychAI Scientist <span id="backendBadge" class="brand-tag">○ 檢查後端中...</span></h1>
+    <div class="mode-switch" title="第一層主要功能模式：1. 論文撰寫（含多種排他性子類型） / 2. 審稿回覆 / 3. 學習及閱讀">
+      <button id="btnTrackWrite" class="mode-btn active-emp" data-i18n="nav.writing" onclick="setPrimaryMode('writing')">✍️ 論文撰寫</button>
+      <button id="btnTrackRebuttal" class="mode-btn" data-i18n="nav.rebuttal" onclick="setPrimaryMode('rebuttal')">📨 審稿回覆</button>
+      <button id="btnTrackRead" class="mode-btn" data-i18n="nav.reader" onclick="setPrimaryMode('reader')">📖 學習及閱讀</button>
+    </div>
+    <span id="writingSubtypeBadge" class="status-pill pill-teal" style="cursor:pointer;font-size:12px;" title="本專案目前鎖定的唯一論文類型（單一專案具排他性；點此或至專案總管管理）" onclick="openProjectsModal()">🧪 實證研究</span>
+    <select id="projectSelect" onchange="switchProject(this.value)" title="快速切換研究專案" style="max-width:260px;"></select>
+    <button class="btn btn-ghost btn-sm" data-i18n="top.projects" onclick="openProjectsModal()" title="同時管理多個研究想法與專案">📁 專案總管</button>
+    <button class="btn btn-purple btn-sm" data-i18n="top.helper" onclick="openAgentModal()" title="開啟萬用助手：直接讀寫本機專案檔案、搜尋全文、執行客製化 Python 腳本與清資料">⚡ 萬用助手 (檔案/腳本)</button>
+  </div>
+
+  <div class="top-controls">
+    <div class="mode-switch" data-no-i18n="1" title="切換介面、AI 回覆與投稿前草稿主要語言（繁體中文 / 简体中文 / English）">
+      <button id="btnLangZhTW" class="mode-btn active-copilot" onclick="setUiLang('zh-TW')" title="繁體中文">繁中</button>
+      <button id="btnLangZhCN" class="mode-btn" onclick="setUiLang('zh-CN')" title="简体中文">简中</button>
+      <button id="btnLangEn" class="mode-btn" onclick="setUiLang('en')" title="Academic English">EN</button>
+    </div>
+    <div class="mode-switch" title="調整介面字體大小（自動記住偏好）">
+      <button class="mode-btn" onclick="adjustUiFont(-5)" title="縮小字體">A-</button>
+      <button id="btnFontReset" class="mode-btn active-copilot" onclick="resetUiFont()" title="點此恢復 100% 預設大小">100%</button>
+      <button class="mode-btn" onclick="adjustUiFont(5)" title="放大字體">A+</button>
+    </div>
+    <div class="mode-switch" title="切換執行自動化模式">
+      <button id="btnModeCopilot" class="mode-btn active-copilot" data-i18n="top.copilot" onclick="setRunMode('copilot')">🧭 Copilot 步步確認</button>
+      <button id="btnModeAuto" class="mode-btn" data-i18n="top.autopilot" onclick="setRunMode('autopilot')">⚡ Autopilot 全自動</button>
+    </div>
+    <button class="btn btn-rose btn-sm" data-i18n="top.reset" onclick="clearCurrentWorkspace()" title="清空目前專案內容（保留已設定的模型與金鑰）">🧹 清空重來</button>
+    <button id="btnAirGappedToggle" class="btn btn-ghost btn-sm" onclick="toggleAirGappedMode()" title="切換氣隙離線隱私模式（OpenScientist）：阻斷外連雲端 API，僅用本機離線模型與本機索引">🔓 聯網模式</button>
+    <button id="btnDesignerToggle" class="btn btn-ghost btn-sm" onclick="toggleDesignerMode()" title="切換設計者模式：嚴格區分「個人個性化 Skill」與「工具設計 Skill」">🛠️ 設計者模式：關</button>
+    <button class="btn btn-amber btn-sm" data-i18n="top.memory" onclick="openMemoryModal('personal')" title="管理個人個性化記憶、工具設計 Skill 與微調資料集">🧠 記憶 / Skill</button>
+    <button class="btn btn-outline btn-sm" onclick="openGlossaryModal()" title="開啟多語言專有名詞與多模態特徵百科全書">📚 百科</button>
+    <button class="btn btn-outline btn-sm" data-i18n="top.logs" onclick="openActivityLogModal()" title="查看與匯出完整操作日誌 (Audit Log)">📜 操作紀錄</button>
+    <button class="btn btn-outline btn-sm" onclick="openFeedbackModal()" title="回報錯誤或提出功能建議（自動脫敏診斷包＋騰訊問卷直連）">🐞 回報 / 建議</button>
+    <button class="btn btn-ghost btn-sm" data-i18n="top.reload" onclick="if(window.reloadFreshFromDisk){reloadFreshFromDisk();}else{location.reload();}" title="從磁碟同步最新專案資料並重新整理介面">🔄 重整</button>
+    <button class="btn btn-teal btn-sm" data-i18n="top.import_json" onclick="document.getElementById('importStateInput').click()">📂 匯入 JSON</button>
+    <input id="importStateInput" type="file" accept=".json" style="display:none;" onchange="importProjectJSON(event)" />
+    <button class="btn btn-success btn-sm" data-i18n="top.export_proj" onclick="exportProjectJSON()">💾 匯出專案</button>
+    <button class="btn btn-indigo btn-sm" data-i18n="top.settings" onclick="openSettingsModal('models')">⚙ 設定（API / CLI / SSH）</button>
+  </div>
+</header>
+
+<!-- 6-Stage Clickable Pipeline Stepper -->
+<nav class="stepper-bar" id="stepperBar"></nav>
+
+<!-- Global Green Progress Bar -->
+<div class="progress-wrap"><div class="progress-bar" id="globalProgBar"></div></div>
+
+<!-- Live Streaming Task Status Bar (Spinner + Elapsed Clock + Streaming Milestones) -->
+<div id="liveStatusBar" class="live-status-bar">
+  <div class="live-status-top">
+    <div class="live-status-left">
+      <div class="spinner" id="liveSpinner"></div>
+      <span id="liveStatusIcon" style="display:none;font-size:15px;"></span>
+      <span id="liveStatusTitle" style="font-weight:800;color:#fff;white-space:nowrap;">運行中</span>
+      <span style="color:#475569;">｜</span>
+      <span id="liveStepText" class="live-step-text">正在初始化...</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span id="liveTimer" class="live-timer">0.0s</span>
+      <button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:11.5px;" onclick="hideLiveStatus()">隱藏</button>
+    </div>
+  </div>
+  <div id="liveStreamTrail" class="live-stream-trail"></div>
+</div>
+
+<!-- Full-Width Stage Sub-Tabs Bar (e.g., Stage 1 tabs / Stage 4 Visualization / Stage 5 Manuscript Writing) -->
+<div id="stageSubTabsBar" class="stage-subtabs-bar"></div>
+
+<!-- Split Workspace: Sticky Left Results/Preview + Right Actions/Chat -->
+<main class="main">
+  <section class="card left-sticky" id="stageLeft"></section>
+  <section class="card" id="stageRight"></section>
+</main>
+
+<!-- Settings & Model Registry Modal -->
+<div class="modal-overlay" id="settingsModal" onclick="if(event.target===this) closeSettingsModal()">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>⚙ PsychAI 設定與模型連線中心（API / CLI / SSH）</h2>
+      <button class="btn btn-ghost btn-sm" onclick="closeSettingsModal()">✕ 關閉</button>
+    </div>
+    <div class="modal-body">
+      <div class="sub-tabs" id="settingsTabs">
+        <button class="sub-tab active" data-tab="models" onclick="switchSettingsTab('models')">1. 模型連線池（API / CLI / SSH）</button>
+        <button class="sub-tab" data-tab="roles" onclick="switchSettingsTab('roles')">2. 任務角色指派</button>
+        <button class="sub-tab" data-tab="paths" onclick="switchSettingsTab('paths')">3. 路徑與資料治理</button>
+        <button class="sub-tab" data-tab="datasets" onclick="switchSettingsTab('datasets')">4. 共用資料集總庫</button>
+        <button class="sub-tab" data-tab="defaults" onclick="switchSettingsTab('defaults')">5. 研究、作圖與寫作偏好</button>
+        <button class="sub-tab" data-tab="writing_style" onclick="switchSettingsTab('writing_style')">6. ✍️ 個人化撰寫風格 (Skill)</button>
+      </div>
+      <div id="settingsContent"></div>
+    </div>
+    <div class="modal-foot">
+      <span style="font-size:12.4px;color:#64748b;">🔒 敏感 API Key 與私鑰路徑僅存本機 <code>config/secrets.env</code>，絕不寫入專案或 GitHub 復現包。</span>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-outline btn-sm" onclick="resetDemoSettings()">↺ 重置示範設定</button>
+        <button class="btn btn-primary btn-sm" onclick="saveSettingsAndClose()">✓ 儲存並套用</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Local Research Agent Modal (ReAct Tool-Use Engine) -->
+<div class="modal-overlay" id="agentModal" onclick="if(event.target===this) closeAgentModal()">
+  <div class="modal-card" style="max-width:960px;">
+    <div class="modal-head" style="background:#1e1b4b;color:#fff;">
+      <h2>⚡ PsychAI 萬用助手（專案資料夾自主讀寫檔案與執行腳本）</h2>
+      <button class="btn btn-ghost btn-sm" onclick="closeAgentModal()">✕ 關閉</button>
+    </div>
+    <div class="modal-body" id="agentModalBody"></div>
+  </div>
+</div>
+
+<!-- Multi-Project Manager Modal -->
+<div class="modal-overlay" id="projectsModal" onclick="if(event.target===this) closeProjectsModal()">
+  <div class="modal-card" style="max-width:860px;">
+    <div class="modal-head">
+      <h2>📁 多專案總管（同時管理多個研究想法，共用模型連線池）</h2>
+      <button class="btn btn-ghost btn-sm" onclick="closeProjectsModal()">✕ 關閉</button>
+    </div>
+    <div class="modal-body" id="projectsModalBody"></div>
+  </div>
+</div>
+
+<!-- Data-Chained Traceability Modal (Stage 6) -->
+<div class="modal-overlay" id="traceModal" onclick="if(event.target===this) closeTraceModal()">
+  <div class="modal-card" style="max-width:620px;">
+    <div class="modal-head">
+      <h2>🔗 Data-Chained 數據溯源檢核</h2>
+      <button class="btn btn-ghost btn-sm" onclick="closeTraceModal()">✕ 關閉</button>
+    </div>
+    <div class="modal-body" id="traceBody"></div>
+  </div>
+</div>
+
+<!-- Personalization Memory & Designer Skill Center Modal -->
+<div class="modal-overlay" id="memoryModal" onclick="if(event.target===this) closeMemoryModal()">
+  <div class="modal-card" style="max-width:960px;">
+    <div class="modal-head">
+      <h2>🧠 個人化記憶 Skill 與設計者模式中心（含未來微調資料集）</h2>
+      <button class="btn btn-ghost btn-sm" onclick="closeMemoryModal()">✕ 關閉</button>
+    </div>
+    <div class="modal-body">
+      <div class="sub-tabs" id="memoryTabs">
+        <button class="sub-tab active" data-tab="personal" onclick="switchMemoryTab('personal')">👤 個人個性化 Skill（自動生效）</button>
+        <button class="sub-tab" data-tab="designer" onclick="switchMemoryTab('designer')">🛠️ 設計者模式：工具設計 Skill</button>
+        <button class="sub-tab" data-tab="analyzer" onclick="switchMemoryTab('analyzer')">✨ 自動記憶分析與雙軌分流</button>
+        <button class="sub-tab" data-tab="finetune" onclick="switchMemoryTab('finetune')">🧬 模型微調資料集 (SFT / DPO)</button>
+      </div>
+      <div id="memoryModalBody"></div>
+    </div>
+    <div class="modal-foot">
+      <span style="font-size:12.2px;color:#64748b;">👤 個人記憶存於 <code>config/personal_skills.json</code>（私密）｜ 🛠️ 工具設計存於 <code>designer/design_skills.json</code>（系統規格）</span>
+      <button class="btn btn-primary btn-sm" onclick="closeMemoryModal()">✓ 完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- Operation & Audit Log Modal -->
+<div class="modal-overlay" id="activityLogModal" onclick="if(event.target===this) closeActivityLogModal()">
+  <div class="modal-card" style="max-width:860px;">
+    <div class="modal-head">
+      <h2>📜 PsychAI 操作紀錄與審計日誌 (Activity Log)</h2>
+      <button class="btn btn-ghost btn-sm" onclick="closeActivityLogModal()">✕ 關閉</button>
+    </div>
+    <div class="modal-body" id="activityLogBody"></div>
+    <div class="modal-foot">
+      <span id="activityLogPathHint" style="font-size:12px;color:#64748b;">日誌即時寫入本機 <code>projects/_activity_log.jsonl</code>（自動遮罩所有 API Key）</span>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-rose btn-sm" onclick="clearActivityLogs()">🗑 清空紀錄</button>
+        <button class="btn btn-outline btn-sm" onclick="refreshActivityLogModal()">🔄 重新整理</button>
+        <button class="btn btn-teal btn-sm" onclick="exportActivityLog('md')">📄 匯出 .md</button>
+        <button class="btn btn-primary btn-sm" onclick="exportActivityLog('jsonl')">⬇ 匯出 .jsonl</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="psychai_i18n.js"></script>
+<script src="psychai_glossary.js"></script>
+<script src="psychai_extensions.js"></script>
+<script src="psychai_stage_registry.js"></script>
+<script src="psychai_app.js"></script>
+</body>
+</html>

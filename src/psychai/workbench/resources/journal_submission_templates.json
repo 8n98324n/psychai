@@ -1,0 +1,183 @@
+{
+  "version": "2026.1",
+  "updatedAt": "2026-12-26",
+  "templates": [
+    {
+      "id": "elsevier_em",
+      "publisher": "Elsevier (Editorial Manager)",
+      "journals": [
+        "Computers in Human Behavior",
+        "Expert Systems with Applications",
+        "Personality and Individual Differences",
+        "Journal of Experimental Social Psychology",
+        "Information Processing & Management"
+      ],
+      "portal": "Editorial Manager (EM)",
+      "doubleBlind": true,
+      "abstractWordLimit": 250,
+      "notes": "Requires separate Title Page (with author info), anonymized Manuscript, Highlights (3-5 bullets, max 85 chars each), CRediT statement, and mandatory Generative AI Disclosure.",
+      "fields": [
+        { "key": "cover_letter", "label": "Cover Letter (致主編信)", "required": true, "hint": "Explain novelty, fit with journal scope, confirmation of no prior/duplicate publication, and ethical compliance." },
+        { "key": "title", "label": "Article Title (論文標題)", "required": true, "hint": "Concise and informative title for Editorial Manager." },
+        { "key": "short_title", "label": "Short Title / Running Head (短標題)", "required": true, "maxChars": 60, "hint": "Max 60 characters." },
+        { "key": "abstract", "label": "Abstract (摘要)", "required": true, "maxWords": 250, "hint": "Unstructured or structured abstract (<= 250 words)." },
+        { "key": "highlights", "label": "Highlights (研究亮點 · 每點 ≤ 85 字元)", "required": true, "maxBulletChars": 85, "hint": "3-5 bullet points summarizing core findings; Elsevier strictly enforces <= 85 characters (including spaces) per bullet." },
+        { "key": "keywords", "label": "Keywords (關鍵詞 · 4–6 個)", "required": true, "hint": "4-6 keywords separated by semicolons." },
+        { "key": "credit", "label": "CRediT Authorship Contribution Statement", "required": true, "hint": "Conceptualization, Methodology, Software, Formal analysis, Writing - original draft, Writing - review & editing, Supervision." },
+        { "key": "coi", "label": "Declaration of Competing Interest (利益衝突聲明)", "required": true, "hint": "Standard Elsevier COI declaration." },
+        { "key": "funding", "label": "Funding Statement (資助聲明)", "required": true, "hint": "Grant numbers or statement of no external funding." },
+        { "key": "data_code", "label": "Data & Code Availability Statement (資料與程式碼公開聲明)", "required": true, "hint": "Include anonymized OSF / GitHub repository link for peer review and permanent DOI plan." },
+        { "key": "ai_disclosure", "label": "Declaration of Generative AI Use (生成式 AI 使用聲明)", "required": true, "hint": "Mandatory Elsevier disclosure of AI-assisted language/coding tools with full author oversight." },
+        { "key": "ethics", "label": "Ethics Approval & Informed Consent (倫理審查聲明)", "required": true, "hint": "IRB protocol number / exemption and participant consent." },
+        { "key": "suggested_reviewers", "label": "Suggested Reviewers (推薦審稿人 · 3–5 位)", "required": false, "hint": "Name, affiliation, expertise fit, and conflict-free rationale." }
+      ]
+    },
+    {
+      "id": "springer_nature",
+      "publisher": "Springer Nature (SNAPP / Editorial Manager)",
+      "journals": [
+        "Behavior Research Methods",
+        "Nature Human Behaviour",
+        "Scientific Reports",
+        "Journal of Happiness Studies",
+        "Cognitive Computation"
+      ],
+      "portal": "SNAPP / Editorial Manager",
+      "doubleBlind": false,
+      "abstractWordLimit": 250,
+      "notes": "Behavior Research Methods and Nature Portfolio strongly require an explicit Open Practices / Code & Data Availability statement and reproducible repository.",
+      "fields": [
+        { "key": "cover_letter", "label": "Cover Letter (致主編信)", "required": true, "hint": "Highlight methodological/empirical advance and target journal fit." },
+        { "key": "title", "label": "Manuscript Title (論文標題)", "required": true, "hint": "Clear, searchable title." },
+        { "key": "abstract", "label": "Abstract (摘要)", "required": true, "maxWords": 250, "hint": "Concise summary (<= 250 words)." },
+        { "key": "keywords", "label": "Keywords (關鍵詞 · 4–6 個)", "required": true, "hint": "4-6 indexing keywords." },
+        { "key": "data_code", "label": "Open Practices, Data & Code Availability (開放科學與程式碼聲明)", "required": true, "hint": "Mandatory for BRM / Nature portfolio: specify OSF / GitHub / Zenodo link and preregistration status." },
+        { "key": "credit", "label": "Author Contributions (作者貢獻聲明)", "required": true, "hint": "Detail each author's role." },
+        { "key": "coi", "label": "Competing Interests / Disclosures (利益衝突)", "required": true, "hint": "Financial and non-financial competing interests." },
+        { "key": "ethics", "label": "Ethics Approval & Consent (倫理與知情同意)", "required": true, "hint": "IRB approval and Declaration of Helsinki compliance." },
+        { "key": "funding", "label": "Funding (研究經費來源)", "required": true, "hint": "Funding agencies or none." },
+        { "key": "ai_disclosure", "label": "AI Use Transparency Statement (AI 工具使用說明)", "required": true, "hint": "Disclose any LLM/AI tools used in analysis or manuscript editing." }
+      ]
+    },
+    {
+      "id": "apa_journals",
+      "publisher": "APA Journals (Editorial Manager)",
+      "journals": [
+        "Journal of Personality and Social Psychology",
+        "Emotion",
+        "Psychological Methods",
+        "Journal of Experimental Psychology: General",
+        "American Psychologist"
+      ],
+      "portal": "APA Editorial Manager",
+      "doubleBlind": true,
+      "abstractWordLimit": 250,
+      "notes": "APA journals require a Public Significance Statement (1-3 sentences), Transparency and Openness Promotion (TOP) statement, and masked manuscript for double-blind review.",
+      "fields": [
+        { "key": "cover_letter", "label": "Cover Letter (APA 規格致主編信)", "required": true, "hint": "Confirm adherence to APA ethical standards, original work, and no overlapping submissions." },
+        { "key": "title", "label": "Title (標題)", "required": true, "hint": "APA 7 title." },
+        { "key": "short_title", "label": "Running Head (頁眉短標題 · ≤ 50 字元)", "required": true, "maxChars": 50, "hint": "ALL CAPS, <= 50 characters including spaces." },
+        { "key": "abstract", "label": "Abstract (摘要 · ≤ 250 字)", "required": true, "maxWords": 250, "hint": "APA 7 abstract (<= 250 words)." },
+        { "key": "public_significance", "label": "Public Significance Statement (公共意義聲明 · 1–3 句)", "required": true, "maxWords": 75, "hint": "Plain-language 1-3 sentence explanation of why the study matters to the public." },
+        { "key": "keywords", "label": "Keywords (關鍵詞 · 3–5 個)", "required": true, "hint": "3-5 APA keywords." },
+        { "key": "data_code", "label": "Transparency & Openness (TOP) Statement", "required": true, "hint": "Report sample size determination, exclusions, manipulations, measures, preregistration, and OSF/GitHub links." },
+        { "key": "credit", "label": "Author Note & CRediT Contributions", "required": true, "hint": "CRediT roles, prior dissemination (preprint/conference), and corresponding author note." },
+        { "key": "coi", "label": "Conflict of Interest & Ethics (利益衝突與倫理)", "required": true, "hint": "COI disclosure and IRB approval." }
+      ]
+    },
+    {
+      "id": "sage_scholarone",
+      "publisher": "SAGE Journals (ScholarOne)",
+      "journals": [
+        "Psychological Science",
+        "Perspectives on Psychological Science",
+        "Personality and Social Psychology Bulletin",
+        "Social Psychological and Personality Science"
+      ],
+      "portal": "ScholarOne Manuscripts",
+      "doubleBlind": true,
+      "abstractWordLimit": 150,
+      "notes": "Psychological Science enforces a 150-word abstract, Statement of Relevance (<= 150 words), and Open Practices badges disclosure.",
+      "fields": [
+        { "key": "cover_letter", "label": "Cover Letter (致主編信)", "required": true, "hint": "Explain broad theoretical significance and methodological rigor." },
+        { "key": "title", "label": "Title (論文標題)", "required": true, "hint": "Concise title." },
+        { "key": "abstract", "label": "Abstract (摘要 · ≤ 150 字)", "required": true, "maxWords": 150, "hint": "Psychological Science limit: <= 150 words." },
+        { "key": "public_significance", "label": "Statement of Relevance (研究相關性聲明 · ≤ 150 字)", "required": true, "maxWords": 150, "hint": "Accessible summary for educated non-specialists." },
+        { "key": "keywords", "label": "Keywords (關鍵詞)", "required": true, "hint": "4-6 keywords." },
+        { "key": "data_code", "label": "Open Practices Disclosure (開放資料／程式碼／預註冊)", "required": true, "hint": "Links to anonymized OSF/GitHub repository and preregistration." },
+        { "key": "coi", "label": "Declaration of Conflicting Interests", "required": true, "hint": "SAGE standard COI statement." },
+        { "key": "funding", "label": "Funding & Ethics Approval", "required": true, "hint": "Funding grants and IRB statement." }
+      ]
+    },
+    {
+      "id": "ieee_tac",
+      "publisher": "IEEE (ScholarOne / Author Portal)",
+      "journals": [
+        "IEEE Transactions on Affective Computing",
+        "IEEE Transactions on Computational Social Systems",
+        "IEEE Transactions on Neural Networks and Learning Systems"
+      ],
+      "portal": "IEEE Author Portal / ScholarOne",
+      "doubleBlind": false,
+      "abstractWordLimit": 250,
+      "notes": "IEEE requires Index Terms, Impact/Novelty statement, Reproducibility code link, and mandatory AI-Generated Content disclosure.",
+      "fields": [
+        { "key": "cover_letter", "label": "Cover Letter (致主編信)", "required": true, "hint": "Clarify technical contribution, alignment with IEEE Transactions scope, and originality." },
+        { "key": "title", "label": "Paper Title (論文標題)", "required": true, "hint": "Technical title." },
+        { "key": "abstract", "label": "Abstract (摘要 · 150–250 字)", "required": true, "maxWords": 250, "hint": "Single-paragraph technical abstract." },
+        { "key": "keywords", "label": "Index Terms (IEEE 索引詞 · 4–6 個)", "required": true, "hint": "Alphabetically ordered IEEE Index Terms." },
+        { "key": "highlights", "label": "Impact / Novelty Statement (創新與影響力說明)", "required": true, "hint": "Concise bullet summary of algorithmic/empirical novelty." },
+        { "key": "data_code", "label": "Reproducibility & Code Repository Statement", "required": true, "hint": "GitHub / Zenodo / OSF repository URL, dataset licensing, and compute specs." },
+        { "key": "ai_disclosure", "label": "IEEE AI-Generated Content Disclosure", "required": true, "hint": "Mandatory IEEE policy disclosure of AI tools used in manuscript preparation." },
+        { "key": "ethics", "label": "Ethics & Human Subjects Compliance (IRB)", "required": true, "hint": "Human subjects approval and data privacy safeguards." }
+      ]
+    },
+    {
+      "id": "acm_taps",
+      "publisher": "ACM (PCS / TAPS)",
+      "journals": [
+        "ACM CHI",
+        "ACM CSCW",
+        "Proceedings of the ACM on Interactive, Mobile, Wearable and Ubiquitous Technologies (IMWUT)",
+        "ACM Transactions on Computer-Human Interaction (TOCHI)"
+      ],
+      "portal": "ACM PCS / TAPS",
+      "doubleBlind": true,
+      "abstractWordLimit": 150,
+      "notes": "ACM requires anonymized manuscript & supplemental repository, CCS Concepts, Ethical Impact statement, and ACM Generative AI Policy disclosure.",
+      "fields": [
+        { "key": "cover_letter", "label": "Cover Letter / Submission Note", "required": true, "hint": "Scope fit, contribution type, and double-blind anonymization confirmation." },
+        { "key": "title", "label": "Title (標題)", "required": true, "hint": "ACM title." },
+        { "key": "abstract", "label": "Abstract (摘要 · ≤ 150 字)", "required": true, "maxWords": 150, "hint": "Concise <= 150 words abstract." },
+        { "key": "keywords", "label": "CCS Concepts & Author Keywords", "required": true, "hint": "ACM Computing Classification System concepts + 4-6 keywords." },
+        { "key": "ethics", "label": "Ethical Impact & Research Ethics Statement", "required": true, "hint": "IRB, privacy, potential harms, and mitigation." },
+        { "key": "data_code", "label": "Artifact / Code & Data Availability", "required": true, "hint": "Anonymized OSF / GitHub link for review and artifact badge plan." },
+        { "key": "ai_disclosure", "label": "ACM Generative AI Disclosure", "required": true, "hint": "Compliance with ACM Policy on Authorship and Generative AI." }
+      ]
+    },
+    {
+      "id": "wiley_tf",
+      "publisher": "Wiley / Taylor & Francis (ScholarOne)",
+      "journals": [
+        "Cognition and Emotion",
+        "British Journal of Psychology",
+        "European Journal of Social Psychology",
+        "Journal of Behavioral Decision Making"
+      ],
+      "portal": "ScholarOne / Research Exchange",
+      "doubleBlind": true,
+      "abstractWordLimit": 250,
+      "notes": "Standard ScholarOne portal fields with Data Availability Statement, Disclosure Statement (COI), and CRediT roles.",
+      "fields": [
+        { "key": "cover_letter", "label": "Cover Letter (致主編信)", "required": true, "hint": "Summary of contribution and journal fit." },
+        { "key": "title", "label": "Title (標題)", "required": true, "hint": "Manuscript title." },
+        { "key": "abstract", "label": "Abstract (摘要)", "required": true, "maxWords": 250, "hint": "<= 250 words." },
+        { "key": "keywords", "label": "Keywords (關鍵詞 · 4–6 個)", "required": true, "hint": "4-6 keywords." },
+        { "key": "data_code", "label": "Data Availability Statement", "required": true, "hint": "Repository name, access conditions, and anonymized review link." },
+        { "key": "coi", "label": "Disclosure Statement (COI)", "required": true, "hint": "Conflict of interest declaration." },
+        { "key": "credit", "label": "CRediT Author Contributions", "required": true, "hint": "Author roles." },
+        { "key": "funding", "label": "Funding & Ethics Approval", "required": true, "hint": "Grant details and IRB protocol." }
+      ]
+    }
+  ]
+}
