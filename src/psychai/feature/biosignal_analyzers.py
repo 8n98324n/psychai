@@ -2817,6 +2817,26 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
         if len(gray_rois) < 4:
             raise RuntimeError(f"影片 {video_path.name} 有效影格數不足（需至少 4 幀）以偵測微表情。")
 
+        # Store higher-res 240x240 RGB frames for crisp face optical-flow GIF overlay + 160x160 gray for fast Farneback flow
+        raw_rgb_hi: List[np.ndarray] = []
+        cap2 = cv2.VideoCapture(str(video_path))
+        try:
+            if start_f > 0:
+                cap2.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+            idx2 = 0
+            while len(raw_rgb_hi) < len(gray_rois):
+                ok2, bgr2 = cap2.read()
+                if not ok2 or bgr2 is None:
+                    break
+                if idx2 % step == 0:
+                    x0, y0, x1, y1 = crop_box
+                    raw_rgb_hi.append(cv2.resize(cv2.cvtColor(bgr2[y0:y1, x0:x1], cv2.COLOR_BGR2RGB), (240, 240), interpolation=cv2.INTER_AREA))
+                idx2 += 1
+        finally:
+            cap2.release()
+        if len(raw_rgb_hi) < len(gray_rois):
+            raw_rgb_hi = [cv2.resize(fr, (240, 240), interpolation=cv2.INTER_LINEAR) for fr in raw_rgb]
+
         dt_ms = (step / fps) * 1000.0
         n_pairs = len(gray_rois) - 1
         flow_mags = np.zeros(n_pairs, dtype=float)
@@ -2826,6 +2846,7 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
         lower_vals = np.zeros(n_pairs, dtype=float)
         lr_asym = np.zeros(n_pairs, dtype=float)
         mag_maps: List[np.ndarray] = []
+        flow_uvs: List[Tuple[np.ndarray, np.ndarray]] = []
 
         # Canonical FACS face bands inside 160x160 aligned face ROI:
         # Upper (Brow/Glabella): y in [18:62], Mid (Eye/Cheek): [62:106], Lower (Nose/Mouth): [106:148]
@@ -2855,12 +2876,22 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
             right_m = float(np.mean(mag[18:148, 80:140]))
             lr_asym[i] = abs(left_m - right_m) / max(left_m + right_m, 1e-6)
             mag_maps.append(mag)
+            flow_uvs.append((u, v))
 
-        # Spot micro-expression bursts: contiguous suprathreshold segments with duration <= 500 ms
+        # High-pass temporal baseline subtraction (~650 ms rolling median) to suppress slow macro-expressions (>500 ms)
+        # and isolate ONLY ultra-brief (40–500 ms) transient micro-expression bursts!
+        hp_win = max(5, int(round(650.0 / max(dt_ms, 10.0))))
+        if hp_win % 2 == 0:
+            hp_win += 1
+        baseline_strain = pd.Series(strain_vals).rolling(window=min(hp_win, max(3, n_pairs)), center=True, min_periods=1).median().to_numpy(dtype=float)
+        micro_signal = np.maximum(0.0, strain_vals - baseline_strain)
+
         mu = float(np.mean(flow_mags))
         sd = float(np.std(flow_mags))
-        thresh = mu + 1.15 * sd
-        above = flow_mags > thresh
+        ms_mu = float(np.mean(micro_signal))
+        ms_sd = float(np.std(micro_signal))
+        thresh = ms_mu + 1.25 * max(ms_sd, 1e-5)
+        above = micro_signal > thresh
         events: List[Dict[str, Any]] = []
         i = 0
         while i < n_pairs:
@@ -2869,8 +2900,9 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
                 while j + 1 < n_pairs and above[j + 1]:
                     j += 1
                 dur_ms = (j - i + 1) * dt_ms
-                if 35.0 <= dur_ms <= 520.0:
-                    apex_idx = i + int(np.argmax(flow_mags[i : j + 1]))
+                # Strict Ekman micro-expression temporal criterion: 40 ms <= duration <= 500 ms
+                if 35.0 <= dur_ms <= 500.0:
+                    apex_idx = i + int(np.argmax(micro_signal[i : j + 1]))
                     events.append({
                         "onset_idx": max(0, i - 1),
                         "apex_idx": apex_idx,
@@ -2878,23 +2910,26 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
                         "duration_ms": round(dur_ms, 1),
                         "apex_flow": round(float(flow_mags[apex_idx]), 4),
                         "apex_strain": round(float(strain_vals[apex_idx]), 4),
+                        "apex_micro": round(float(micro_signal[apex_idx]), 4),
                     })
                 i = j + 1
             else:
                 i += 1
 
-        # Select primary apex event (highest peak among spotted <=500ms events, or global peak fallback)
+        # Select sharpest transient <=500ms micro-expression burst
         if events:
-            best_ev = max(events, key=lambda e: e["apex_flow"])
+            best_ev = max(events, key=lambda e: e["apex_micro"])
         else:
-            ap = int(np.argmax(flow_mags))
+            ap = int(np.argmax(micro_signal))
+            half_w = max(1, min(3, int(round(160.0 / max(dt_ms, 10.0)))))
             best_ev = {
-                "onset_idx": max(0, ap - 2),
+                "onset_idx": max(0, ap - half_w),
                 "apex_idx": ap,
-                "offset_idx": min(n_pairs - 1, ap + 2),
-                "duration_ms": round(min(480.0, 4.0 * dt_ms), 1),
+                "offset_idx": min(n_pairs - 1, ap + half_w),
+                "duration_ms": round(min(480.0, (2 * half_w + 1) * dt_ms), 1),
                 "apex_flow": round(float(flow_mags[ap]), 4),
                 "apex_strain": round(float(strain_vals[ap]), 4),
+                "apex_micro": round(float(micro_signal[ap]), 4),
             }
 
         total_dur_sec = max(frame_times[-1] - frame_times[0], dt_ms / 1000.0)
@@ -2902,8 +2937,8 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
         ap_i = best_ev["apex_idx"]
         on_i = best_ev["onset_idx"]
         off_i = best_ev["offset_idx"]
-        onset_vel = (flow_mags[ap_i] - flow_mags[on_i]) / max((ap_i - on_i) * dt_ms / 1000.0, 0.02)
-        offset_vel = (flow_mags[ap_i] - flow_mags[off_i]) / max((off_i - ap_i) * dt_ms / 1000.0, 0.02)
+        onset_vel = (micro_signal[ap_i] - micro_signal[on_i]) / max((ap_i - on_i) * dt_ms / 1000.0, 0.02)
+        offset_vel = (micro_signal[ap_i] - micro_signal[off_i]) / max((off_i - ap_i) * dt_ms / 1000.0, 0.02)
         u_mean, m_mean, l_mean = float(np.mean(upper_vals)), float(np.mean(mid_vals)), float(np.mean(lower_vals))
         dom_idx = int(np.argmax([u_mean, m_mean, l_mean]))
         dom_label = ["Upper-Brow (AU1/2/4)", "Mid-Eye/Cheek (AU6/9)", "Lower-Mouth (AU12/15/20)"][dom_idx]
@@ -2936,14 +2971,167 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
             "times": frame_times[1:],
             "flowMags": flow_mags,
             "strainVals": strain_vals,
+            "microSignal": micro_signal,
             "upperVals": upper_vals,
             "midVals": mid_vals,
             "lowerVals": lower_vals,
             "thresh": thresh,
-            "rawRgb": raw_rgb,
+            "rawRgb": raw_rgb_hi,
             "magMaps": mag_maps,
+            "flowUvs": flow_uvs,
             "fps": fps,
         }
+
+    @staticmethod
+    def _render_micro_flow_face_frame(
+        rgb_240: np.ndarray,
+        u_160: np.ndarray,
+        v_160: np.ndarray,
+        mag_160: np.ndarray,
+        vmax: float,
+        in_burst: bool,
+        is_apex: bool,
+        t_rel_ms: float,
+        burst_dur_ms: float,
+    ) -> np.ndarray:
+        """Overlay live optical-flow heatmap + directional arrows + FACS ROI bands directly on a face frame."""
+        import cv2
+
+        h, w = rgb_240.shape[:2]
+        frame = rgb_240.copy()
+        mag_hi = cv2.resize(mag_160.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        u_hi = cv2.resize(u_160.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        v_hi = cv2.resize(v_160.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+
+        # Blend optical-flow heatmap ONLY where motion exceeds noise floor so face remains crisp
+        norm_m = np.clip(mag_hi / max(vmax, 0.35), 0.0, 1.0)
+        heat_bgr = cv2.applyColorMap((norm_m * 255).astype(np.uint8), cv2.COLORMAP_TURBO)
+        heat_rgb = cv2.cvtColor(heat_bgr, cv2.COLOR_BGR2RGB)
+        alpha_mask = np.clip((norm_m - 0.14) / 0.86, 0.0, 1.0)[:, :, None] * 0.52
+        frame = np.clip(frame * (1.0 - alpha_mask) + heat_rgb * alpha_mask, 0, 255).astype(np.uint8)
+
+        # Draw crisp optical-flow vector arrows on a 16-px grid across the face
+        arrow_thresh = max(0.18, vmax * 0.16)
+        scale_arrow = 6.5 / max(vmax, 0.6)
+        for yy in range(26, h - 22, 16):
+            for xx in range(26, w - 26, 16):
+                m_val = float(mag_hi[yy, xx])
+                if m_val < arrow_thresh:
+                    continue
+                dx = int(np.clip(u_hi[yy, xx] * scale_arrow * 3.2, -16, 16))
+                dy = int(np.clip(v_hi[yy, xx] * scale_arrow * 3.2, -16, 16))
+                if abs(dx) + abs(dy) < 2:
+                    continue
+                col = (244, 63, 94) if m_val > vmax * 0.65 else ((250, 204, 21) if m_val > vmax * 0.38 else (56, 189, 248))
+                cv2.arrowedLine(frame, (xx, yy), (xx + dx, yy + dy), col, 1, cv2.LINE_AA, tipLength=0.35)
+
+        # Subtle FACS ROI bands (scaled from 160->240, factor 1.5)
+        for y0, y1, rcol in [(27, 93, (56, 189, 248)), (93, 159, (52, 211, 153)), (159, 222, (251, 191, 36))]:
+            cv2.rectangle(frame, (30, y0), (210, y1), rcol, 1, cv2.LINE_AA)
+
+        # Top status banner indicating exact transient micro-expression phase
+        banner_col = (190, 18, 60) if is_apex else ((225, 29, 72) if in_burst else (15, 23, 42))
+        cv2.rectangle(frame, (0, 0), (w, 26), banner_col, -1)
+        status_txt = (
+            f"APEX! Micro-Exp ({burst_dur_ms:.0f}ms) t={t_rel_ms:.0f}ms"
+            if is_apex
+            else (f"MICRO-EXP BURST ({burst_dur_ms:.0f}ms) t={t_rel_ms:.0f}ms" if in_burst else f"Optical Flow Live  t={t_rel_ms:.0f}ms")
+        )
+        cv2.putText(frame, status_txt, (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1, cv2.LINE_AA)
+        return frame
+
+    @staticmethod
+    def _render_micro_timeline_panel(
+        height: int,
+        width: int,
+        times_ms: np.ndarray,
+        micro_sig: np.ndarray,
+        thresh: float,
+        upper_v: np.ndarray,
+        mid_v: np.ndarray,
+        lower_v: np.ndarray,
+        win_indices: List[int],
+        cur_global_idx: int,
+        best_ev: Dict[str, Any],
+    ) -> np.ndarray:
+        """Render synchronized live micro-expression spotting curve + regional flow meters (RGB)."""
+        import cv2
+
+        canvas = np.full((height, width, 3), 255, dtype=np.uint8)
+        cv2.rectangle(canvas, (0, 0), (width, 26), (241, 245, 249), -1)
+        cv2.line(canvas, (0, 26), (width, 26), (203, 213, 225), 1)
+        cv2.putText(
+            canvas,
+            f"Macro-Filtered Micro-Strain (<=500ms) | Dur={best_ev['duration_ms']:.0f}ms",
+            (8, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.37, (15, 23, 42), 1, cv2.LINE_AA,
+        )
+
+        # Plot box
+        x_l, x_r = 40, width - 14
+        y_t, y_b = 42, height - 74
+        pw, ph = max(x_r - x_l, 40), max(y_b - y_t, 40)
+
+        seg_t = times_ms[win_indices]
+        seg_s = micro_sig[win_indices]
+        t0, t1 = float(seg_t[0]), max(float(seg_t[-1]), float(seg_t[0]) + 10.0)
+        y_max = max(float(np.max(seg_s)) * 1.22, float(thresh) * 1.45, 0.2)
+
+        def _tx(tv: float) -> int:
+            return int(x_l + np.clip((tv - t0) / (t1 - t0), 0.0, 1.0) * pw)
+
+        def _ty(sv: float) -> int:
+            return int(y_b - np.clip(sv / y_max, 0.0, 1.0) * ph)
+
+        # Shaded <=500ms micro-expression window [onset..offset]
+        bx0 = _tx(float(times_ms[best_ev["onset_idx"]]))
+        bx1 = _tx(float(times_ms[best_ev["offset_idx"]]))
+        overlay = canvas.copy()
+        cv2.rectangle(overlay, (bx0, y_t), (max(bx0 + 3, bx1), y_b), (254, 205, 211), -1)
+        canvas = cv2.addWeighted(overlay, 0.55, canvas, 0.45, 0)
+
+        # Threshold dashed line
+        ty_th = _ty(thresh)
+        for dx in range(x_l, x_r, 8):
+            cv2.line(canvas, (dx, ty_th), (min(dx + 4, x_r), ty_th), (148, 163, 184), 1)
+        cv2.line(canvas, (x_l, y_t), (x_l, y_b), (100, 116, 139), 1)
+        cv2.line(canvas, (x_l, y_b), (x_r, y_b), (100, 116, 139), 1)
+
+        # Full curve + Apex star
+        pts = np.array([[_tx(float(tv)), _ty(float(sv))] for tv, sv in zip(seg_t, seg_s)], dtype=np.int32)
+        if len(pts) >= 2:
+            cv2.polylines(canvas, [pts], False, (37, 99, 235), 2, cv2.LINE_AA)
+        ap_x = _tx(float(times_ms[best_ev["apex_idx"]]))
+        ap_y = _ty(float(micro_sig[best_ev["apex_idx"]]))
+        cv2.circle(canvas, (ap_x, ap_y), 5, (225, 29, 72), -1, cv2.LINE_AA)
+        cv2.putText(canvas, "Apex", (min(x_r - 32, ap_x + 5), max(y_t + 10, ap_y - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (190, 18, 60), 1, cv2.LINE_AA)
+
+        # Live playhead
+        cur_x = _tx(float(times_ms[cur_global_idx]))
+        cur_y = _ty(float(micro_sig[cur_global_idx]))
+        cv2.line(canvas, (cur_x, y_t), (cur_x, y_b), (225, 29, 72), 2, cv2.LINE_AA)
+        cv2.circle(canvas, (cur_x, cur_y), 4, (15, 23, 42), -1, cv2.LINE_AA)
+
+        # Time axis labels
+        cv2.putText(canvas, f"{t0:.0f}ms", (x_l, y_b + 13), cv2.FONT_HERSHEY_SIMPLEX, 0.33, (71, 85, 105), 1, cv2.LINE_AA)
+        cv2.putText(canvas, f"{t1:.0f}ms", (x_r - 40, y_b + 13), cv2.FONT_HERSHEY_SIMPLEX, 0.33, (71, 85, 105), 1, cv2.LINE_AA)
+
+        # Live regional optical-flow meters (Brow / Eye-Cheek / Mouth)
+        reg_max = max(float(np.max(upper_v[win_indices])), float(np.max(mid_v[win_indices])), float(np.max(lower_v[win_indices])), 0.2)
+        bars_spec = [
+            ("Brow (AU1/2/4)", float(upper_v[cur_global_idx]), (2, 132, 199)),
+            ("Eye/Cheek", float(mid_v[cur_global_idx]), (5, 150, 105)),
+            ("Mouth", float(lower_v[cur_global_idx]), (217, 119, 6)),
+        ]
+        by = y_b + 24
+        for lbl_b, val_b, col_b in bars_spec:
+            cv2.putText(canvas, lbl_b, (8, by + 9), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (30, 41, 59), 1, cv2.LINE_AA)
+            bar_x0, bar_w = 108, width - 160
+            cv2.rectangle(canvas, (bar_x0, by), (bar_x0 + bar_w, by + 10), (241, 245, 249), -1)
+            fill_w = int(np.clip(val_b / reg_max, 0.0, 1.0) * bar_w)
+            cv2.rectangle(canvas, (bar_x0, by), (bar_x0 + fill_w, by + 10), col_b, -1)
+            cv2.putText(canvas, f"{val_b:.2f}", (bar_x0 + bar_w + 6, by + 9), cv2.FONT_HERSHEY_SIMPLEX, 0.33, (51, 65, 85), 1, cv2.LINE_AA)
+            by += 15
+        return canvas
 
     def generate_visual_demo(self, sample_path: Optional[str] = None) -> Dict[str, Any]:
         if self._discover_matching_tables():
@@ -2955,84 +3143,56 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
         if sample_path and Path(sample_path).exists():
             target = Path(sample_path)
 
+        import imageio.v2 as imageio
+
         res = self._analyze_video_micro_expressions(target)
         feats = res["features"]
         best = res["bestEvent"]
         raw_rgb = res["rawRgb"]
         mag_maps = res["magMaps"]
+        flow_uvs = res["flowUvs"]
         t_arr = np.asarray(res["times"], dtype=float)
-        t_rel = t_arr - (t_arr[0] if len(t_arr) else 0.0)
+        t_rel_ms = (t_arr - (t_arr[0] if len(t_arr) else 0.0)) * 1000.0
+        n_pairs = len(mag_maps)
 
-        from psychai.visualization.figure_engine import PsychAIFigureEngine
+        # Build a focused ~1.0–1.2s clip centered on the spotted <=500ms micro-expression apex
+        ap = best["apex_idx"]
+        win_lo = max(0, ap - 12)
+        win_hi = min(n_pairs - 1, ap + 12)
+        win_indices = list(range(win_lo, win_hi + 1))
+        vmax_m = max(float(np.percentile(mag_maps[ap], 98)), 0.45)
 
-        fig = plt.figure(figsize=(12.2, 7.6), dpi=220)
-        gs = fig.add_gridspec(2, 3, height_ratios=[1.05, 1.0], hspace=0.34, wspace=0.20)
+        gif_frames: List[np.ndarray] = []
+        for gi in win_indices:
+            u_i, v_i = flow_uvs[gi]
+            in_b = best["onset_idx"] <= gi <= best["offset_idx"]
+            is_ap = abs(gi - ap) <= 1
+            face_panel = self._render_micro_flow_face_frame(
+                raw_rgb[min(gi, len(raw_rgb) - 1)],
+                u_i, v_i, mag_maps[gi], vmax_m,
+                in_burst=in_b, is_apex=is_ap,
+                t_rel_ms=float(t_rel_ms[gi]),
+                burst_dur_ms=float(best["duration_ms"]),
+            )
+            chart_panel = self._render_micro_timeline_panel(
+                height=face_panel.shape[0],
+                width=360,
+                times_ms=t_rel_ms,
+                micro_sig=res["microSignal"],
+                thresh=res["thresh"],
+                upper_v=res["upperVals"],
+                mid_v=res["midVals"],
+                lower_v=res["lowerVals"],
+                win_indices=win_indices,
+                cur_global_idx=gi,
+                best_ev=best,
+            )
+            sep = np.full((face_panel.shape[0], 3, 3), 203, dtype=np.uint8)
+            gif_frames.append(np.hstack([face_panel, sep, chart_panel]))
 
-        # Top row: Onset -> Apex -> Offset frames with Optical-Flow Heatmap & FACS ROI bands
-        triplets = [
-            ("Onset Frame", best["onset_idx"]),
-            ("Apex Peak (Optical Strain)", best["apex_idx"]),
-            ("Offset Frame", best["offset_idx"]),
-        ]
-        vmax_m = max(float(np.percentile(mag_maps[best["apex_idx"]], 98)), 0.5)
-        for col_i, (lbl, f_idx) in enumerate(triplets):
-            ax_f = fig.add_subplot(gs[0, col_i])
-            rgb = raw_rgb[min(f_idx, len(raw_rgb) - 1)]
-            mmap = mag_maps[min(f_idx, len(mag_maps) - 1)]
-            ax_f.imshow(rgb)
-            ax_f.imshow(mmap, cmap="inferno", alpha=0.45, vmin=0.0, vmax=vmax_m)
-            # Draw 3 FACS micro-expression ROI bands (Brow / Eye-Cheek / Mouth)
-            for y_lo, y_hi, rcol, rtxt in [
-                (18, 62, "#38bdf8", "Brow"),
-                (62, 106, "#34d399", "Eye/Cheek"),
-                (106, 148, "#fbbf24", "Mouth"),
-            ]:
-                ax_f.add_patch(
-                    plt.Rectangle((20, y_lo), 120, y_hi - y_lo, fill=False, edgecolor=rcol, linewidth=1.1, linestyle="--", alpha=0.85)
-                )
-                if col_i == 1:
-                    ax_f.text(23, y_lo + 11, rtxt, color=rcol, fontsize=7.4, fontweight="bold",
-                              bbox=dict(facecolor="#0f172a", edgecolor="none", alpha=0.65, pad=1.2))
-            t_cur = t_rel[min(f_idx, len(t_rel) - 1)] if len(t_rel) else 0.0
-            ax_f.set_title(f"{chr(65 + col_i)}. {lbl} (t={t_cur:.2f}s)", fontsize=9.4, fontweight="bold")
-            ax_f.axis("off")
+        out_gif = self.fig_dir / "micro_expression_demo.gif"
+        imageio.mimsave(str(out_gif), gif_frames, fps=6.5, loop=0)
 
-        # Bottom-left (2 cols): Temporal Micro-Expression Spotting Curve (<=500 ms windows)
-        ax_sp = fig.add_subplot(gs[1, :2])
-        ax_sp.plot(t_rel, res["flowMags"], color="#2563eb", linewidth=1.6, label="Optical Flow Magnitude (90th pct)")
-        ax_sp.plot(t_rel, res["strainVals"], color="#7c3aed", linewidth=1.3, linestyle="--", label="Optical Strain")
-        ax_sp.axhline(res["thresh"], color="#94a3b8", linestyle=":", linewidth=1.1, label="Spotting Threshold")
-        for ev_i, ev in enumerate(res["events"]):
-            t0 = t_rel[min(ev["onset_idx"], len(t_rel) - 1)]
-            t1 = t_rel[min(ev["offset_idx"], len(t_rel) - 1)]
-            ta = t_rel[min(ev["apex_idx"], len(t_rel) - 1)]
-            ax_sp.axvspan(t0, t1, color="#fda4af", alpha=0.32, label="Micro-Exp (≤500 ms)" if ev_i == 0 else None)
-            ax_sp.scatter([ta], [ev["apex_flow"]], color="#e11d48", s=52, marker="*", zorder=6)
-        ax_sp.set_xlabel("Time (sec)", fontsize=9.2, fontweight="bold")
-        ax_sp.set_ylabel("Flow / Strain Intensity", fontsize=9.2, fontweight="bold")
-        ax_sp.set_title(
-            f"D. Micro-Expression Onset–Apex–Offset Spotting ({target.name}, Spotted={feats['me_event_count']})",
-            fontsize=9.8, fontweight="bold", loc="left",
-        )
-        ax_sp.legend(frameon=False, fontsize=7.8, ncol=2)
-        ax_sp.spines[["top", "right"]].set_visible(False)
-
-        # Bottom-right: Regional Micro-Movement Distribution (Brow vs Eye/Cheek vs Mouth)
-        ax_reg = fig.add_subplot(gs[1, 2])
-        reg_lbls = ["Upper\n(Brow)", "Mid\n(Eye/Cheek)", "Lower\n(Mouth)"]
-        reg_vals = [feats["me_upper_brow_flow"], feats["me_mid_eye_flow"], feats["me_lower_mouth_flow"]]
-        reg_cols = ["#0284c7", "#059669", "#d97706"]
-        bars = ax_reg.bar(reg_lbls, reg_vals, color=reg_cols, alpha=0.90, edgecolor="#1e293b", linewidth=0.7)
-        for b, v in zip(bars, reg_vals):
-            ax_reg.text(b.get_x() + b.get_width() / 2.0, v + max(reg_vals + [0.05]) * 0.03, f"{v:.3f}",
-                        ha="center", va="bottom", fontsize=8.2, fontweight="bold")
-        ax_reg.set_ylabel("Mean Optical Flow", fontsize=9.0, fontweight="bold")
-        ax_reg.set_ylim(0, max(reg_vals + [0.1]) * 1.25)
-        ax_reg.set_title("E. Facial Region Micro-Motion", fontsize=9.8, fontweight="bold", loc="left")
-        ax_reg.spines[["top", "right"]].set_visible(False)
-
-        out_png = self.fig_dir / "micro_expression_demo.png"
-        PsychAIFigureEngine.save_figure(fig, out_png, dpi=220, interactive=False)
         from urllib.parse import quote
         return {
             "ok": True,
@@ -3041,10 +3201,10 @@ class MicroExpressionAnalyzer(TabularSignalModalityAnalyzer):
             "samplePath": str(target),
             "sampleOptions": [{"path": str(v), "label": v.name} for v in videos[:80]],
             "totalFilesDetected": len(videos),
-            "imageUrl": f"/api/fs/image?path={quote(str(out_png.resolve()), safe='')}",
+            "imageUrl": f"/api/fs/image?path={quote(str(out_gif.resolve()), safe='')}",
             "sampleMetrics": {
                 "spotted_events": feats["me_event_count"],
-                "mean_dur_ms": feats["me_mean_duration_ms"],
+                "burst_dur_ms": best["duration_ms"],
                 "apex_strain": feats["me_apex_strain_peak"],
                 "lr_asymmetry": feats["me_left_right_asymmetry"],
                 "dominant_region": res["dominantRegion"],

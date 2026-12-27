@@ -28,3 +28,38 @@ keywords:
   - machine-learning
   - large-language-models
   - reproducible-research
+preferred-citation:
+  type: article
+  title: "PsychAI: An Open-Source Data Science Toolkit for Psychology Researchers"
+  authors:
+    - family-names: "Liu"
+      given-names: "Ivan"
+      orcid: "https://orcid.org/0000-0001-8171-9356"
+  journal: "PsyArXiv"
+  year: 2026
+  doi: "10.31234/sftna"
+  url: "https://doi.org/10.31234/sftna"
+references:
+  - type: article
+    title: "Addressing the Psychological Small-Sample Problem with Multimodal Large Language Models: Evidence from Moral Emotion Recognition Studies"
+    authors:
+      - family-names: "Liu"
+        given-names: "Ivan"
+        orcid: "https://orcid.org/0000-0001-8171-9356"
+      - family-names: "Zhong"
+        given-names: "Qi"
+      - family-names: "Lin"
+        given-names: "Lufeng"
+        orcid: "https://orcid.org/0009-0003-3174-2306"
+      - family-names: "Qiu"
+        given-names: "Tong"
+      - family-names: "Lu"
+        given-names: "Bin"
+      - family-names: "Kao"
+        given-names: "Ming-Hung"
+      - family-names: "Ni"
+        given-names: "Shiguang"
+    journal: "PsyArXiv"
+    year: 2026
+    doi: "10.31234/wzffu_v1"
+    url: "https://doi.org/10.31234/wzffu_v1"

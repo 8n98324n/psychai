@@ -59,15 +59,27 @@ flake8 src/psychai
 
 This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [`LICENSE`](./LICENSE) for full terms.
 
-If you use `psychai` in your research, software, or publications, please cite it using GitHub's **"Cite this repository"** button or [`CITATION.cff`](./CITATION.cff):
+If you use `psychai` in your research, software, or publications, please cite the following papers (also available via GitHub's **"Cite this repository"** button / [`CITATION.cff`](./CITATION.cff)):
+
+1. Liu, I. (2026). PsychAI: An open-source data science toolkit for psychology researchers. *PsyArXiv*. https://doi.org/10.31234/sftna
+2. Liu, I., Zhong, Q., Lin, L., Qiu, T., Lu, B., Kao, M.-H., & Ni, S. (2026). Addressing the psychological small-sample problem with multimodal large language models: Evidence from moral emotion recognition studies. *PsyArXiv*. https://doi.org/10.31234/wzffu_v1
 
 ```bibtex
-@software{liu2026psychai,
+@article{liu2026psychai_toolkit,
   author  = {Liu, Ivan},
-  title   = {psychai: An Open-Source Python Data Science Toolkit for Psychology \& Multimodal Behavioral Science},
-  version = {0.2.0},
+  title   = {PsychAI: An Open-Source Data Science Toolkit for Psychology Researchers},
+  journal = {PsyArXiv},
   year    = {2026},
-  license = {AGPL-3.0},
-  url     = {https://github.com/8n98324n/psychai}
+  doi     = {10.31234/sftna},
+  url     = {https://doi.org/10.31234/sftna}
+}
+
+@article{liu2026psychai_mllm,
+  author  = {Liu, Ivan and Zhong, Qi and Lin, Lufeng and Qiu, Tong and Lu, Bin and Kao, Ming-Hung and Ni, Shiguang},
+  title   = {Addressing the Psychological Small-Sample Problem with Multimodal Large Language Models: Evidence from Moral Emotion Recognition Studies},
+  journal = {PsyArXiv},
+  year    = {2026},
+  doi     = {10.31234/wzffu_v1},
+  url     = {https://doi.org/10.31234/wzffu_v1}
 }
 ```

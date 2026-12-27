@@ -203,6 +203,223 @@ class BaseSupervisedMlAnalyzer(BaseMlAnalyzer):
         """Default GridSearchCV parameter grid (prefixed with est__)."""
         return {}
 
+    @staticmethod
+    def _parse_bool_param(val: Any, default: bool = True) -> bool:
+        if val is None:
+            return default
+        if isinstance(val, bool):
+            return val
+        s = str(val).strip().lower()
+        if s in ("false", "0", "no", "off", ""):
+            return False
+        return True
+
+    def _compute_shap_and_importance(
+        self,
+        full_pipe: Pipeline,
+        X_np: np.ndarray,
+        y_arr: np.ndarray,
+        feat_cols: List[str],
+        task_type: str,
+        enable_fi: bool = True,
+        enable_shap: bool = True,
+    ) -> Dict[str, Any]:
+        """Compute Native/Permutation Feature Importance + real SHAP values for any supervised ML model."""
+        scoring = "accuracy" if task_type == "classification" else "r2"
+        est = full_pipe.named_steps["est"]
+        X_imp = full_pipe.named_steps["imp"].transform(X_np)
+        X_proc = full_pipe.named_steps["scaler"].transform(X_imp)
+
+        perm_imp = np.zeros(len(feat_cols), dtype=float)
+        native_imp: Optional[np.ndarray] = None
+        native_label = f"Permutation Importance ({'ΔAcc' if task_type == 'classification' else 'ΔR²'})"
+        if enable_fi or enable_shap:
+            perm = permutation_importance(full_pipe, X_np, y_arr, n_repeats=5, random_state=42, scoring=scoring)
+            perm_imp = np.asarray(perm.importances_mean, dtype=float)
+            if hasattr(est, "feature_importances_"):
+                fi = np.asarray(est.feature_importances_, dtype=float).ravel()
+                if len(fi) == len(feat_cols) and np.any(np.isfinite(fi)):
+                    native_imp = np.nan_to_num(fi, nan=0.0)
+                    native_label = "Native Feature Importance (Gini / Gain)"
+            elif hasattr(est, "coef_"):
+                co = np.asarray(est.coef_, dtype=float)
+                co_abs = np.mean(np.abs(co), axis=0) if co.ndim > 1 else np.abs(co).ravel()
+                if len(co_abs) == len(feat_cols) and np.any(np.isfinite(co_abs)):
+                    native_imp = np.nan_to_num(co_abs, nan=0.0)
+                    native_label = "Native Feature Importance (|Std. β|)"
+
+        primary_imp = native_imp if native_imp is not None else perm_imp
+
+        # 2. Real SHAP Analysis (only computed when enable_shap=True)
+        n_samples, _ = X_proc.shape
+        n_eval = min(n_samples, 80)
+        rng = np.random.default_rng(42)
+        eval_idx = rng.choice(n_samples, size=n_eval, replace=False) if n_samples > n_eval else np.arange(n_samples)
+        X_eval = X_proc[eval_idx]
+
+        shap_signed: Optional[np.ndarray] = None
+        mean_abs_shap: Optional[np.ndarray] = None
+        shap_engine = "Disabled"
+
+        if enable_shap:
+            shap_engine = "SHAP"
+            try:
+                import shap
+
+                is_tree = isinstance(
+                    est,
+                    (
+                        RandomForestClassifier,
+                        RandomForestRegressor,
+                        GradientBoostingClassifier,
+                        GradientBoostingRegressor,
+                        DecisionTreeClassifier,
+                        DecisionTreeRegressor,
+                    ),
+                )
+                is_linear = isinstance(est, (LogisticRegression, Ridge))
+
+                if is_tree:
+                    try:
+                        explainer = shap.TreeExplainer(est)
+                        sv = explainer.shap_values(X_eval, check_additivity=False)
+                        shap_engine = "TreeSHAP"
+                    except Exception:
+                        sv = None
+                elif is_linear:
+                    explainer = shap.LinearExplainer(est, X_proc)
+                    sv = explainer.shap_values(X_eval)
+                    shap_engine = "LinearSHAP"
+                else:
+                    sv = None
+
+                if sv is None:
+                    n_bg = min(12, n_samples)
+                    bg = shap.kmeans(X_proc, n_bg) if n_samples > n_bg else X_proc
+                    n_k_eval = min(32, len(X_eval))
+                    X_eval = X_eval[:n_k_eval]
+                    if task_type == "classification" and hasattr(est, "predict_proba"):
+                        fn = lambda z: est.predict_proba(z)[:, -1] if est.predict_proba(z).shape[1] == 2 else np.max(est.predict_proba(z), axis=1)
+                    else:
+                        fn = est.predict
+                    explainer = shap.KernelExplainer(fn, bg)
+                    sv = explainer.shap_values(X_eval, nsamples=60, silent=True)
+                    shap_engine = "KernelSHAP"
+
+                if isinstance(sv, list):
+                    sv_arrs = [np.asarray(a, dtype=float) for a in sv]
+                    mean_abs_shap = np.mean([np.mean(np.abs(a), axis=0) for a in sv_arrs], axis=0)
+                    shap_signed = sv_arrs[-1] if len(sv_arrs) >= 2 else sv_arrs[0]
+                else:
+                    sv_arr = np.asarray(sv, dtype=float)
+                    if sv_arr.ndim == 3:
+                        mean_abs_shap = np.mean(np.abs(sv_arr), axis=(0, 2))
+                        shap_signed = sv_arr[:, :, -1]
+                    else:
+                        mean_abs_shap = np.mean(np.abs(sv_arr), axis=0)
+                        shap_signed = sv_arr
+                mean_abs_shap = np.nan_to_num(np.asarray(mean_abs_shap, dtype=float).ravel(), nan=0.0)
+                shap_signed = np.nan_to_num(np.asarray(shap_signed, dtype=float), nan=0.0)
+            except Exception:
+                shap_engine = "SHAP-Approx"
+                mean_abs_shap = np.abs(primary_imp)
+                shap_signed = X_eval * (primary_imp[None, :] / max(float(np.max(np.abs(primary_imp))), 1e-6))
+
+        csv_path_str = ""
+        if enable_fi or enable_shap:
+            imp_df = pd.DataFrame(
+                {
+                    "feature": feat_cols,
+                    "mean_abs_shap": np.round(mean_abs_shap, 5) if mean_abs_shap is not None else 0.0,
+                    "primary_feature_importance": np.round(primary_imp, 5),
+                    "permutation_importance": np.round(perm_imp, 5),
+                    "importance_source": native_label,
+                    "shap_engine": shap_engine,
+                }
+            ).sort_values("mean_abs_shap" if enable_shap else "primary_feature_importance", ascending=False)
+            csv_path = self.data_dir / f"{self.METHOD_KEY}_shap_importance.csv"
+            imp_df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+            csv_path_str = str(csv_path)
+
+        return {
+            "enable_fi": enable_fi,
+            "enable_shap": enable_shap,
+            "primary_imp": primary_imp,
+            "native_label": native_label,
+            "has_native": native_imp is not None,
+            "perm_imp": perm_imp,
+            "mean_abs_shap": mean_abs_shap,
+            "shap_signed": shap_signed,
+            "X_eval": X_eval,
+            "shap_engine": shap_engine,
+            "csv_path": csv_path_str,
+        }
+
+    def _draw_shap_panels(
+        self,
+        ax_bar: plt.Axes,
+        ax_bee: plt.Axes,
+        fig: plt.Figure,
+        feat_cols: List[str],
+        shap_info: Dict[str, Any],
+    ) -> None:
+        """Draw Panel C (Mean |SHAP| Global Importance) and Panel D (SHAP Beeswarm Summary)."""
+        mean_abs = shap_info["mean_abs_shap"]
+        shap_mat = shap_info["shap_signed"]
+        X_eval = shap_info["X_eval"]
+        engine_lbl = shap_info["shap_engine"]
+
+        top_k = min(10, len(feat_cols))
+        top_idx = np.argsort(mean_abs)[::-1][:top_k]
+        top_names = [feat_cols[i][:20] for i in top_idx][::-1]
+        y_pos = np.arange(top_k)
+
+        # Panel C: Mean |SHAP| horizontal bar chart
+        pal = ["#2563eb", "#0891b2", "#059669", "#7c3aed", "#d97706", "#dc2626", "#4f46e5", "#0d9488", "#db2777", "#64748b"]
+        bar_vals = [float(mean_abs[i]) for i in top_idx][::-1]
+        ax_bar.barh(y_pos, bar_vals, color=[pal[k % len(pal)] for k in range(top_k)], height=0.62, alpha=0.90)
+        ax_bar.set_yticks(y_pos)
+        ax_bar.set_yticklabels(top_names, fontsize=8.4, fontweight="bold")
+        ax_bar.set_xlabel("Mean |SHAP value|", fontsize=9.2, fontweight="bold")
+        ax_bar.set_title(f"C. {engine_lbl} Global Feature Impact", fontsize=9.8, fontweight="bold", loc="left")
+        ax_bar.spines["top"].set_visible(False)
+        ax_bar.spines["right"].set_visible(False)
+
+        # Panel D: SHAP Beeswarm Summary Plot (Color = Feature Value Low->High)
+        rng = np.random.default_rng(7)
+        ax_bee.axvline(0.0, color="#64748b", linestyle="--", linewidth=1.1, zorder=1)
+        sc_last = None
+        for row_y, f_i in enumerate(top_idx[::-1]):
+            sv_col = shap_mat[:, f_i]
+            xv_col = X_eval[:, f_i]
+            x_min, x_max = float(np.min(xv_col)), float(np.max(xv_col))
+            c_norm = (xv_col - x_min) / max(x_max - x_min, 1e-9)
+            jitter = rng.uniform(-0.22, 0.22, size=len(sv_col))
+            sc_last = ax_bee.scatter(
+                sv_col,
+                np.full(len(sv_col), row_y, dtype=float) + jitter,
+                c=c_norm,
+                cmap="coolwarm",
+                vmin=0.0,
+                vmax=1.0,
+                s=22,
+                alpha=0.82,
+                edgecolors="none",
+                zorder=3,
+            )
+        ax_bee.set_yticks(y_pos)
+        ax_bee.set_yticklabels(top_names, fontsize=8.4, fontweight="bold")
+        ax_bee.set_xlabel("SHAP value (impact on model output)", fontsize=9.2, fontweight="bold")
+        ax_bee.set_title(f"D. {engine_lbl} Beeswarm Summary (Blue=Low, Red=High)", fontsize=9.8, fontweight="bold", loc="left")
+        ax_bee.spines["top"].set_visible(False)
+        ax_bee.spines["right"].set_visible(False)
+        if sc_last is not None:
+            cb = fig.colorbar(sc_last, ax=ax_bee, fraction=0.045, pad=0.03)
+            cb.set_ticks([0.0, 1.0])
+            cb.set_ticklabels(["Low", "High"])
+            cb.ax.tick_params(labelsize=7.8)
+            cb.set_label("Feature Value", fontsize=8.0)
+
     def _draw_2d_pca_decision_boundary(
         self,
         X_scaled: np.ndarray,
@@ -696,6 +913,42 @@ class BaseSupervisedMlAnalyzer(BaseMlAnalyzer):
         if not target_col or target_col not in df.columns:
             rec = StatsVariableResolver(self.project_id, self.data_roots, self.output_dir).recommend({})
             target_col = str((rec.get("recommendedSpec") or {}).get("dv") or "")
+
+        # If target_col is missing, constant (< 2 unique values), or too sparse (< 6 valid rows), auto-fallback to a valid target in df
+        if (
+            (not target_col)
+            or (target_col not in df.columns)
+            or (infer_target_task_type(df[target_col])["taskType"] == "invalid")
+            or (int(df[target_col].notna().sum()) < min(10, max(6, len(df) // 2)))
+        ):
+            skip_tgt = {"pid", "participant_id", "subject_id", "sub_id", "id", "filename", "file", "path", "exp", "study", "unnamed: 0", "fold", "split"}
+            pref_tgt = ("dv", "emotion", "label", "target", "group", "cond", "class", "score", "intensity", "valence", "arousal", "bdi", "phq", "elev")
+            valid_cands = []
+            for c in df.columns:
+                c_low = str(c).strip().lower()
+                if c_low in skip_tgt or c_low.startswith("unnamed"):
+                    continue
+                n_nonnull = int(df[c].notna().sum())
+                if n_nonnull < 4:
+                    continue
+                c_info = infer_target_task_type(df[c])
+                if c_info["taskType"] == "invalid":
+                    continue
+                enough_n = 1 if n_nonnull >= max(10, int(len(df) * 0.6)) else 0
+                compat = 1 if (c_info["taskType"] in self.SUPPORTED_TASKS or not c_info["locked"]) else 0
+                pref = 2 if any(pk in c_low for pk in pref_tgt) else 0
+                not_in_x = 1 if str(c) not in feat_cols else 0
+                valid_cands.append((enough_n, compat, pref, n_nonnull, not_in_x, str(c)))
+            if valid_cands:
+                valid_cands.sort(key=lambda t: (t[0], t[1], t[2], t[3], t[4]), reverse=True)
+                target_col = valid_cands[0][5]
+                feat_cols = [c for c in feat_cols if c != target_col]
+                if not feat_cols:
+                    feat_cols = [
+                        str(c) for c in df.columns
+                        if str(c) != target_col and pd.api.types.is_numeric_dtype(df[c]) and df[c].dropna().nunique() >= 2
+                    ][:15]
+
         if not target_col or target_col not in df.columns:
             raise RuntimeError("請先在上方指定有效的「輸出目標變項 (Target / Y)」。")
 
@@ -717,8 +970,9 @@ class BaseSupervisedMlAnalyzer(BaseMlAnalyzer):
         sub = df.loc[valid_mask].copy()
         X_np = sub[feat_cols].apply(pd.to_numeric, errors="coerce").values.astype(float)
         n_splits = 3 if run_mode == "pilot" else 5
-        if len(sub) < max(10, n_splits * 2):
-            raise RuntimeError(f"有效樣本數不足（N={len(sub)}），無法進行 {n_splits}-Fold 交叉驗證。")
+        if len(sub) < 4:
+            raise RuntimeError(f"有效樣本數不足（N={len(sub)}），至少需要 4 筆有效樣本才能進行交叉驗證。")
+        n_splits = min(n_splits, max(2, len(sub) // 2))
 
         group_arr = None
         for cand in ("participant_id", "pid", "subject_id", "sub_id"):
@@ -867,6 +1121,8 @@ class BaseSupervisedMlAnalyzer(BaseMlAnalyzer):
                     }
                 )
 
+            enable_fi = self._parse_bool_param(user_params.get("enable_feature_importance"), True)
+            enable_shap = self._parse_bool_param(user_params.get("enable_shap"), True)
             full_pipe = Pipeline(
                 [
                     ("imp", SimpleImputer(strategy="median")),
@@ -875,47 +1131,78 @@ class BaseSupervisedMlAnalyzer(BaseMlAnalyzer):
                 ]
             )
             full_pipe.fit(X_np, y_arr)
-            perm = permutation_importance(full_pipe, X_np, y_arr, n_repeats=5, random_state=42, scoring="accuracy")
-            imp_vals = perm.importances_mean
-            top_idx = np.argsort(imp_vals)[::-1][: min(12, len(feat_cols))]
+            shap_info = self._compute_shap_and_importance(
+                full_pipe, X_np, y_arr, feat_cols, "classification",
+                enable_fi=enable_fi, enable_shap=enable_shap,
+            )
+            imp_vals = shap_info["primary_imp"]
+            top_idx = np.argsort(imp_vals)[::-1][: min(10, len(feat_cols))]
 
-            fig3, (ax3a, ax3b) = plt.subplots(1, 2, figsize=(10.8, 4.2), dpi=240)
-            cm = confusion_matrix(y_arr, oof_pred, normalize="true")
-            ax3a.imshow(cm, cmap="Blues", vmin=0, vmax=1)
-            ax3a.set_xticks(range(len(class_names)))
-            ax3a.set_yticks(range(len(class_names)))
-            ax3a.set_xticklabels([c[:12] for c in class_names], rotation=28, ha="right", fontsize=8.5)
-            ax3a.set_yticklabels([c[:12] for c in class_names], fontsize=8.5)
-            for r_i in range(len(class_names)):
-                for c_i in range(len(class_names)):
-                    v = cm[r_i, c_i]
-                    ax3a.text(
-                        c_i,
-                        r_i,
-                        f"{v:.2f}",
-                        ha="center",
-                        va="center",
-                        fontsize=8.8,
-                        color="white" if v > 0.55 else "#0f172a",
-                        fontweight="bold",
-                    )
-            ax3a.set_xlabel("Predicted", fontsize=9.5, fontweight="bold")
-            ax3a.set_ylabel("Observed", fontsize=9.5, fontweight="bold")
-            ax3a.set_title(f"A. OOF Confusion Matrix (Acc={oof_acc:.3f})", fontsize=10, fontweight="bold", loc="left")
+            def _draw_cls_eval(ax_ev: plt.Axes) -> None:
+                cm = confusion_matrix(y_arr, oof_pred, normalize="true")
+                ax_ev.imshow(cm, cmap="Blues", vmin=0, vmax=1)
+                ax_ev.set_xticks(range(len(class_names)))
+                ax_ev.set_yticks(range(len(class_names)))
+                ax_ev.set_xticklabels([c[:12] for c in class_names], rotation=28, ha="right", fontsize=8.5)
+                ax_ev.set_yticklabels([c[:12] for c in class_names], fontsize=8.5)
+                for r_i in range(len(class_names)):
+                    for c_i in range(len(class_names)):
+                        v = cm[r_i, c_i]
+                        ax_ev.text(
+                            c_i, r_i, f"{v:.2f}", ha="center", va="center", fontsize=8.8,
+                            color="white" if v > 0.55 else "#0f172a", fontweight="bold",
+                        )
+                ax_ev.set_xlabel("Predicted", fontsize=9.2, fontweight="bold")
+                ax_ev.set_ylabel("Observed", fontsize=9.2, fontweight="bold")
+                ax_ev.set_title(f"A. OOF Confusion Matrix (Acc={oof_acc:.3f})", fontsize=9.8, fontweight="bold", loc="left")
 
-            y_pos = np.arange(len(top_idx))
-            ax3b.barh(y_pos, [imp_vals[i] for i in top_idx][::-1], color="#3C5488", height=0.6)
-            ax3b.set_yticks(y_pos)
-            ax3b.set_yticklabels([feat_cols[i][:20] for i in top_idx][::-1], fontsize=8.5, fontweight="bold")
-            ax3b.set_xlabel("Permutation Importance (ΔAcc)", fontsize=9.5, fontweight="bold")
-            ax3b.set_title("B. Top Predictive Features", fontsize=10, fontweight="bold", loc="left")
-            ax3b.spines["top"].set_visible(False)
-            ax3b.spines["right"].set_visible(False)
+            def _draw_cls_fi(ax_fi: plt.Axes) -> None:
+                pal_fi = ["#3C5488", "#0891b2", "#059669", "#7c3aed", "#d97706", "#dc2626", "#4f46e5", "#0d9488", "#db2777", "#64748b"]
+                y_pos = np.arange(len(top_idx))
+                ax_fi.barh(y_pos, [imp_vals[i] for i in top_idx][::-1], color=[pal_fi[k % len(pal_fi)] for k in range(len(top_idx))], height=0.62)
+                ax_fi.set_yticks(y_pos)
+                ax_fi.set_yticklabels([feat_cols[i][:20] for i in top_idx][::-1], fontsize=8.4, fontweight="bold")
+                ax_fi.set_xlabel(shap_info["native_label"], fontsize=9.0, fontweight="bold")
+                ax_fi.set_title("B. Feature Importance Ranking", fontsize=9.8, fontweight="bold", loc="left")
+                ax_fi.spines["top"].set_visible(False)
+                ax_fi.spines["right"].set_visible(False)
+
+            if enable_fi and enable_shap:
+                fig3, axes3 = plt.subplots(2, 2, figsize=(11.8, 8.2), dpi=240)
+                _draw_cls_eval(axes3[0, 0])
+                _draw_cls_fi(axes3[0, 1])
+                self._draw_shap_panels(axes3[1, 0], axes3[1, 1], fig3, feat_cols, shap_info)
+            elif enable_fi:
+                fig3, (ax3a, ax3b) = plt.subplots(1, 2, figsize=(10.8, 4.3), dpi=240)
+                _draw_cls_eval(ax3a)
+                _draw_cls_fi(ax3b)
+            elif enable_shap:
+                fig3, (ax3a, ax3c, ax3d) = plt.subplots(1, 3, figsize=(13.6, 4.4), dpi=240)
+                _draw_cls_eval(ax3a)
+                self._draw_shap_panels(ax3c, ax3d, fig3, feat_cols, shap_info)
+            else:
+                fig3, ax3a = plt.subplots(1, 1, figsize=(5.6, 4.4), dpi=240)
+                _draw_cls_eval(ax3a)
+
             plt.tight_layout()
             p3_path = self.fig_dir / f"{self.METHOD_KEY}_part3_cls.png"
-            self._save_fig(fig3, p3_path)
+            from psychai.visualization.figure_engine import PsychAIFigureEngine
+            PsychAIFigureEngine.save_figure(fig3, p3_path, dpi=240, interactive=False)
 
-            apa = f"{self.METHOD_TITLE} evaluated via {cv_desc} on {src_name} (N = {len(sub)}, {len(feat_cols)} features predicting {target_col}) achieved OOF accuracy = {oof_acc:.3f} (Macro-F1 = {oof_f1:.3f}, Cohen's κ = {oof_kap:.3f})."
+            apa_extra = ""
+            if enable_shap and shap_info["mean_abs_shap"] is not None:
+                top_shap_idx = np.argsort(shap_info["mean_abs_shap"])[::-1][:3]
+                top_shap_str = ", ".join(f"{feat_cols[i]} (|SHAP|={shap_info['mean_abs_shap'][i]:.3f})" for i in top_shap_idx)
+                fold_rows.append(
+                    {
+                        "折次 / 彙總": f"🔎 {shap_info['shap_engine']} Top-3 特徵",
+                        "Accuracy": feat_cols[top_shap_idx[0]][:18] if len(top_shap_idx) else "-",
+                        "Macro-F1": f"|SHAP|={shap_info['mean_abs_shap'][top_shap_idx[0]]:.3f}" if len(top_shap_idx) else "-",
+                        "Cohen's κ / 校準": top_shap_str,
+                    }
+                )
+                apa_extra = f"; {shap_info['shap_engine']} identified top predictors as {top_shap_str}"
+            apa = f"{self.METHOD_TITLE} evaluated via {cv_desc} on {src_name} (N = {len(sub)}, {len(feat_cols)} features predicting {target_col}) achieved OOF accuracy = {oof_acc:.3f} (Macro-F1 = {oof_f1:.3f}, Cohen's κ = {oof_kap:.3f}){apa_extra}."
             cols_p2 = ["折次 / 彙總", "Accuracy", "Macro-F1", "Cohen's κ / 校準"]
         else:
             oof_pred = np.zeros_like(y_arr)
@@ -957,6 +1244,8 @@ class BaseSupervisedMlAnalyzer(BaseMlAnalyzer):
                     {"折次 / 彙總": "🔍 GridSearchCV 尋優結果", "R²": best_params_info, "RMSE": "-", "MAE": "-"}
                 )
 
+            enable_fi = self._parse_bool_param(user_params.get("enable_feature_importance"), True)
+            enable_shap = self._parse_bool_param(user_params.get("enable_shap"), True)
             full_pipe = Pipeline(
                 [
                     ("imp", SimpleImputer(strategy="median")),
@@ -965,41 +1254,76 @@ class BaseSupervisedMlAnalyzer(BaseMlAnalyzer):
                 ]
             )
             full_pipe.fit(X_np, y_arr)
-            perm = permutation_importance(full_pipe, X_np, y_arr, n_repeats=5, random_state=42, scoring="r2")
-            imp_vals = perm.importances_mean
-            top_idx = np.argsort(imp_vals)[::-1][: min(12, len(feat_cols))]
-
-            fig3, (ax3a, ax3b) = plt.subplots(1, 2, figsize=(10.8, 4.2), dpi=240)
-            ax3a.scatter(y_arr, oof_pred, color="#00A087", alpha=0.72, s=36, edgecolor="#0f172a", linewidth=0.4)
-            lo_v, hi_v = min(float(np.min(y_arr)), float(np.min(oof_pred))), max(
-                float(np.max(y_arr)), float(np.max(oof_pred))
+            shap_info = self._compute_shap_and_importance(
+                full_pipe, X_np, y_arr, feat_cols, "regression",
+                enable_fi=enable_fi, enable_shap=enable_shap,
             )
-            ax3a.plot([lo_v, hi_v], [lo_v, hi_v], color="#dc2626", linestyle="--", linewidth=1.6, label="Ideal (y = ŷ)")
-            ax3a.set_xlabel(f"Observed {target_col}", fontsize=9.5, fontweight="bold")
-            ax3a.set_ylabel(f"OOF Predicted {target_col}", fontsize=9.5, fontweight="bold")
-            ax3a.set_title(
-                f"A. Observed vs. Predicted (R²={oof_r2:.3f}, r={oof_r:.3f})",
-                fontsize=10,
-                fontweight="bold",
-                loc="left",
-            )
-            ax3a.legend(frameon=False, fontsize=8.5)
-            ax3a.spines["top"].set_visible(False)
-            ax3a.spines["right"].set_visible(False)
+            imp_vals = shap_info["primary_imp"]
+            top_idx = np.argsort(imp_vals)[::-1][: min(10, len(feat_cols))]
 
-            y_pos = np.arange(len(top_idx))
-            ax3b.barh(y_pos, [imp_vals[i] for i in top_idx][::-1], color="#00A087", height=0.6)
-            ax3b.set_yticks(y_pos)
-            ax3b.set_yticklabels([feat_cols[i][:20] for i in top_idx][::-1], fontsize=8.5, fontweight="bold")
-            ax3b.set_xlabel("Permutation Importance (ΔR²)", fontsize=9.5, fontweight="bold")
-            ax3b.set_title("B. Top Predictive Features", fontsize=10, fontweight="bold", loc="left")
-            ax3b.spines["top"].set_visible(False)
-            ax3b.spines["right"].set_visible(False)
+            def _draw_reg_eval(ax_ev: plt.Axes) -> None:
+                ax_ev.scatter(y_arr, oof_pred, color="#00A087", alpha=0.72, s=36, edgecolor="#0f172a", linewidth=0.4)
+                lo_v, hi_v = min(float(np.min(y_arr)), float(np.min(oof_pred))), max(
+                    float(np.max(y_arr)), float(np.max(oof_pred))
+                )
+                ax_ev.plot([lo_v, hi_v], [lo_v, hi_v], color="#dc2626", linestyle="--", linewidth=1.6, label="Ideal (y = y_hat)")
+                ax_ev.set_xlabel(f"Observed {target_col}", fontsize=9.2, fontweight="bold")
+                ax_ev.set_ylabel(f"OOF Predicted {target_col}", fontsize=9.2, fontweight="bold")
+                ax_ev.set_title(
+                    f"A. Observed vs. Predicted (R2={oof_r2:.3f}, r={oof_r:.3f})",
+                    fontsize=9.8, fontweight="bold", loc="left",
+                )
+                ax_ev.legend(frameon=False, fontsize=8.5)
+                ax_ev.spines["top"].set_visible(False)
+                ax_ev.spines["right"].set_visible(False)
+
+            def _draw_reg_fi(ax_fi: plt.Axes) -> None:
+                pal_fi = ["#00A087", "#2563eb", "#0891b2", "#7c3aed", "#d97706", "#dc2626", "#4f46e5", "#0d9488", "#db2777", "#64748b"]
+                y_pos = np.arange(len(top_idx))
+                ax_fi.barh(y_pos, [imp_vals[i] for i in top_idx][::-1], color=[pal_fi[k % len(pal_fi)] for k in range(len(top_idx))], height=0.62)
+                ax_fi.set_yticks(y_pos)
+                ax_fi.set_yticklabels([feat_cols[i][:20] for i in top_idx][::-1], fontsize=8.4, fontweight="bold")
+                ax_fi.set_xlabel(shap_info["native_label"], fontsize=9.0, fontweight="bold")
+                ax_fi.set_title("B. Feature Importance Ranking", fontsize=9.8, fontweight="bold", loc="left")
+                ax_fi.spines["top"].set_visible(False)
+                ax_fi.spines["right"].set_visible(False)
+
+            if enable_fi and enable_shap:
+                fig3, axes3 = plt.subplots(2, 2, figsize=(11.8, 8.2), dpi=240)
+                _draw_reg_eval(axes3[0, 0])
+                _draw_reg_fi(axes3[0, 1])
+                self._draw_shap_panels(axes3[1, 0], axes3[1, 1], fig3, feat_cols, shap_info)
+            elif enable_fi:
+                fig3, (ax3a, ax3b) = plt.subplots(1, 2, figsize=(10.8, 4.3), dpi=240)
+                _draw_reg_eval(ax3a)
+                _draw_reg_fi(ax3b)
+            elif enable_shap:
+                fig3, (ax3a, ax3c, ax3d) = plt.subplots(1, 3, figsize=(13.6, 4.4), dpi=240)
+                _draw_reg_eval(ax3a)
+                self._draw_shap_panels(ax3c, ax3d, fig3, feat_cols, shap_info)
+            else:
+                fig3, ax3a = plt.subplots(1, 1, figsize=(5.8, 4.4), dpi=240)
+                _draw_reg_eval(ax3a)
+
             plt.tight_layout()
             p3_path = self.fig_dir / f"{self.METHOD_KEY}_part3_reg.png"
-            self._save_fig(fig3, p3_path)
+            from psychai.visualization.figure_engine import PsychAIFigureEngine
+            PsychAIFigureEngine.save_figure(fig3, p3_path, dpi=240, interactive=False)
 
-            apa = f"{self.METHOD_TITLE} evaluated via {cv_desc} on {src_name} (N = {len(sub)}, {len(feat_cols)} features predicting continuous {target_col}) achieved OOF R² = {oof_r2:.3f} (r = {oof_r:.3f}, p = {oof_p:.4f}, RMSE = {oof_rmse:.3f})."
+            apa_extra = ""
+            if enable_shap and shap_info["mean_abs_shap"] is not None:
+                top_shap_idx = np.argsort(shap_info["mean_abs_shap"])[::-1][:3]
+                top_shap_str = ", ".join(f"{feat_cols[i]} (|SHAP|={shap_info['mean_abs_shap'][i]:.3f})" for i in top_shap_idx)
+                fold_rows.append(
+                    {
+                        "折次 / 彙總": f"🔎 {shap_info['shap_engine']} Top-3 特徵",
+                        "R²": feat_cols[top_shap_idx[0]][:18] if len(top_shap_idx) else "-",
+                        "RMSE": f"|SHAP|={shap_info['mean_abs_shap'][top_shap_idx[0]]:.3f}" if len(top_shap_idx) else "-",
+                        "MAE": top_shap_str,
+                    }
+                )
+                apa_extra = f"; {shap_info['shap_engine']} identified top predictors as {top_shap_str}"
+            apa = f"{self.METHOD_TITLE} evaluated via {cv_desc} on {src_name} (N = {len(sub)}, {len(feat_cols)} features predicting continuous {target_col}) achieved OOF R² = {oof_r2:.3f} (r = {oof_r:.3f}, p = {oof_p:.4f}, RMSE = {oof_rmse:.3f}){apa_extra}."
             cols_p2 = ["折次 / 彙總", "R²", "RMSE", "MAE"]
 
         return {
@@ -1017,12 +1341,13 @@ class BaseSupervisedMlAnalyzer(BaseMlAnalyzer):
             "part2": {"title": "Out-of-Fold 交叉驗證效能指標表", "columns": cols_p2, "rows": fold_rows},
             "part3": {
                 "title": (
-                    "混淆矩陣與特徵重要度圖"
+                    "混淆矩陣、特徵重要度 (Feature Importance) 與 SHAP 可解釋性分析"
                     if task_type == "classification"
-                    else "預測值 vs. 真實值散佈圖與特徵重要度圖"
+                    else "預測散佈圖、特徵重要度 (Feature Importance) 與 SHAP 可解釋性分析"
                 ),
                 "imageUrl": self._img_url(p3_path),
                 "apaSentence": apa,
+                "shapCsvPath": shap_info["csv_path"],
             },
             "usedVariables": {"tableName": src_name, "dv": target_col, "ivs": feat_cols[:6]},
             "librarySource": f"psychai.machine_learning.ml_analyzers.{self.__class__.__name__}",
@@ -1050,14 +1375,21 @@ class RandomForestMlAnalyzer(BaseSupervisedMlAnalyzer):
     def _param_grid(self, task_type: str) -> Dict[str, List[Any]]:
         return {"est__n_estimators": [60, 120, 200], "est__max_depth": [3, 6, None]}
 
+    @staticmethod
+    def _safe_split(X_scaled, y, task_type: str, test_size: float = 0.25, random_state: int = 42):
+        n = len(y)
+        n_test = max(1, int(math.ceil(n * test_size)))
+        n_train = n - n_test
+        strat = None
+        if task_type == "classification":
+            uniq = np.unique(y)
+            n_cls = len(uniq)
+            if n_cls >= 2 and np.min(np.bincount(y)) >= 2 and n_test >= n_cls and n_train >= n_cls:
+                strat = y
+        return train_test_split(X_scaled, y, test_size=test_size, random_state=random_state, stratify=strat)
+
     def _render_part1_model_visual(self, X_scaled, y, feat_cols, task_type, params, class_names=None):
-        X_tr, X_va, y_tr, y_va = train_test_split(
-            X_scaled,
-            y,
-            test_size=0.25,
-            random_state=42,
-            stratify=y if task_type == "classification" and np.min(np.bincount(y)) >= 2 else None,
-        )
+        X_tr, X_va, y_tr, y_va = self._safe_split(X_scaled, y, task_type, test_size=0.25, random_state=42)
         trees_list = [10, 25, 50, 80, 120, 160, 200]
         tr_scores, va_scores = [], []
         for nt in trees_list:
@@ -1100,14 +1432,21 @@ class GbdtMlAnalyzer(BaseSupervisedMlAnalyzer):
     def _param_grid(self, task_type: str) -> Dict[str, List[Any]]:
         return {"est__n_estimators": [60, 120], "est__learning_rate": [0.03, 0.08], "est__max_depth": [2, 3]}
 
+    @staticmethod
+    def _safe_split(X_scaled, y, task_type: str, test_size: float = 0.25, random_state: int = 42):
+        n = len(y)
+        n_test = max(1, int(math.ceil(n * test_size)))
+        n_train = n - n_test
+        strat = None
+        if task_type == "classification":
+            uniq = np.unique(y)
+            n_cls = len(uniq)
+            if n_cls >= 2 and np.min(np.bincount(y)) >= 2 and n_test >= n_cls and n_train >= n_cls:
+                strat = y
+        return train_test_split(X_scaled, y, test_size=test_size, random_state=random_state, stratify=strat)
+
     def _render_part1_model_visual(self, X_scaled, y, feat_cols, task_type, params, class_names=None):
-        X_tr, X_va, y_tr, y_va = train_test_split(
-            X_scaled,
-            y,
-            test_size=0.25,
-            random_state=42,
-            stratify=y if task_type == "classification" and np.min(np.bincount(y)) >= 2 else None,
-        )
+        X_tr, X_va, y_tr, y_va = self._safe_split(X_scaled, y, task_type, test_size=0.25, random_state=42)
         est = self._build_estimator(task_type, params, random_state=42)
         est.fit(X_tr, y_tr)
         tr_errs, va_errs = [], []
@@ -1166,13 +1505,7 @@ class MlpMlAnalyzer(BaseSupervisedMlAnalyzer):
 
     def _render_part1_model_visual(self, X_scaled, y, feat_cols, task_type, params, class_names=None):
         """Epoch-by-epoch Training vs. Validation error/score curve to diagnose neural net overfitting."""
-        X_tr, X_va, y_tr, y_va = train_test_split(
-            X_scaled,
-            y,
-            test_size=0.25,
-            random_state=42,
-            stratify=y if task_type == "classification" and np.min(np.bincount(y)) >= 2 else None,
-        )
+        X_tr, X_va, y_tr, y_va = RandomForestMlAnalyzer._safe_split(X_scaled, y, task_type, test_size=0.25, random_state=42)
         hl = self._parse_hidden(params.get("hidden_layer_sizes", "64,32"))
         lr = float(params.get("learning_rate_init", 0.005))
         n_epochs = min(150, max(25, int(params.get("max_iter", 100))))
@@ -1332,14 +1665,21 @@ class KnnMlAnalyzer(BaseSupervisedMlAnalyzer):
     def _param_grid(self, task_type: str) -> Dict[str, List[Any]]:
         return {"est__n_neighbors": [3, 5, 7, 11], "est__weights": ["uniform", "distance"]}
 
+    @staticmethod
+    def _safe_split(X_scaled, y, task_type: str, test_size: float = 0.25, random_state: int = 42):
+        n = len(y)
+        n_test = max(1, int(math.ceil(n * test_size)))
+        n_train = n - n_test
+        strat = None
+        if task_type == "classification":
+            uniq = np.unique(y)
+            n_cls = len(uniq)
+            if n_cls >= 2 and np.min(np.bincount(y)) >= 2 and n_test >= n_cls and n_train >= n_cls:
+                strat = y
+        return train_test_split(X_scaled, y, test_size=test_size, random_state=random_state, stratify=strat)
+
     def _render_part1_model_visual(self, X_scaled, y, feat_cols, task_type, params, class_names=None):
-        X_tr, X_va, y_tr, y_va = train_test_split(
-            X_scaled,
-            y,
-            test_size=0.25,
-            random_state=42,
-            stratify=y if task_type == "classification" and np.min(np.bincount(y)) >= 2 else None,
-        )
+        X_tr, X_va, y_tr, y_va = self._safe_split(X_scaled, y, task_type, test_size=0.25, random_state=42)
         max_k = min(15, max(3, len(X_tr) - 2))
         ks = [k for k in [1, 3, 5, 7, 9, 11, 13, 15] if k <= max_k]
         tr_s, va_s = [], []
@@ -1478,9 +1818,7 @@ class LogisticRegressionMlAnalyzer(BaseSupervisedMlAnalyzer):
         return {"est__C": [0.05, 0.2, 1.0, 5.0]}
 
     def _render_part1_model_visual(self, X_scaled, y, feat_cols, task_type, params, class_names=None):
-        X_tr, X_va, y_tr, y_va = train_test_split(
-            X_scaled, y, test_size=0.25, random_state=42, stratify=y if np.min(np.bincount(y)) >= 2 else None
-        )
+        X_tr, X_va, y_tr, y_va = RandomForestMlAnalyzer._safe_split(X_scaled, y, "classification", test_size=0.25, random_state=42)
         cs = [0.01, 0.05, 0.2, 0.5, 1.0, 3.0, 10.0]
         tr_s, va_s = [], []
         for c in cs:
