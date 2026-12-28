@@ -1,4 +1,4 @@
-<div align="right"><sub>版本：<b>v0.2.0</b> · 最後更新：<b>2026-12-27</b></sub></div>
+<div align="right"><sub>版本：v0.2.0 · 最後更新：2026-12-27</sub></div>
 
 <div align="center">
 
@@ -38,16 +38,7 @@ pip install -e .
    ```bash
    pip install -e ".[llm]"
    ```
-2. 方式 A — 本機免費離線模型 Ollama（IRB 隱私與零費用首選）：
-   - 前往 https://ollama.com/download 下載並安裝 Ollama（Windows / macOS / Linux）。
-   - 依顯存／記憶體容量下載模型：
-     ```bash
-     ollama pull qwen2.5:7b      # 8 GB 顯存 / 16 GB 記憶體
-     ollama pull qwen2.5:14b     # 12–16 GB 顯存
-     ollama pull qwen2.5vl:7b    # 多模態視覺語言模型
-     ```
-   - 將 OpenAI 相容端點指向 `http://127.0.0.1:11434/v1` 即可離線呼叫。
-3. 方式 B — 雲端 API Key：
+2. 方式 A — 雲端 API Key（最推薦：設定最快、推理與寫作能力最強）：
    - 設定環境變數（或寫入本機 `.env`，切勿提交至 Git）：
      ```bash
      export OPENAI_API_KEY="your-key"
@@ -56,7 +47,18 @@ pip install -e .
      export DEEPSEEK_API_KEY="your-key"
      export DASHSCOPE_API_KEY="your-key"
      ```
-4. 方式 C — 遠端實驗室 GPU 伺服器（SSH 隧道連線 vLLM / Ollama）：
+3. 方式 B — 訂閱制 CLI 代理（免額外 API 計費）：
+   - 於本機終端安裝並登入已訂閱的 CLI 工具（`claude`、`codex`、`agy`、`opencode`、`qwen`、`kimi`、`zcode`、`codebuddy`）即可直接呼叫。
+4. 方式 C — 本機免費離線模型 Ollama（適合 IRB 隱私與離線環境）：
+   - 前往 https://ollama.com/download 下載並安裝 Ollama（Windows / macOS / Linux）。
+   - 依顯存／記憶體容量下載模型：
+     ```bash
+     ollama pull qwen2.5:7b      # 8 GB 顯存 / 16 GB 記憶體
+     ollama pull qwen2.5:14b     # 12–16 GB 顯存
+     ollama pull qwen2.5vl:7b    # 多模態視覺語言模型
+     ```
+   - 將 OpenAI 相容端點指向 `http://127.0.0.1:11434/v1` 即可離線呼叫。
+5. 方式 D — 遠端實驗室 GPU 伺服器（SSH 隧道連線 vLLM / Ollama）：
    ```bash
    ssh -N -L 11434:127.0.0.1:11434 user@your-lab-gpu-server
    ```
@@ -87,6 +89,14 @@ flake8 src/psychai
 - 完整可重現教學範例（7 項心理學公開資料集實例）：[`tutorials/tutorial_1`](https://github.com/8n98324n/tutorials/tree/main/tutorial_1)
 - 零程式碼圖形化科研工作台：[PsychAI Research Assistant](../research_assistant)
 
+## 第三方開源授權與版權宣告
+
+本專案整合、封裝或改寫參考了多項開源科研專案與工具函式庫，包含 **ASReview**（Apache-2.0）、**OpenScientist**（Apache-2.0）、**BabelDOC**（AGPL-3.0）、**PaperPush**（GPL-3.0）、**IS2AI 紅外熱成像地標**（MIT）、**MediaPipe**（Apache-2.0）、**PyMuPDF**（AGPL-3.0）、**openSMILE**（Python 封裝為 MIT，惟底層引擎限**非商業學術研究免費使用**，商業用途需另向 audEERING GmbH 取得授權），以及公開教學資料集（**CREMA-D** ODbL v1.0、**BIDMC** ODC-By v1.0、**NeuroKit2** MIT、**GoEmotions** Apache-2.0、**KTH／UCI EEG** 學術研究授權）。
+
+- 所有改寫或整合自 Apache-2.0、MIT、BSD、GPL-3.0 與 AGPL-3.0 專案之模組均與本倉庫授權條款完全相容，並依法保留原作者版權聲明與修改說明（不代表原作者或機構之背書）。
+- 公開資料集一律保留其原始授權條款，**不適用**本倉庫的程式碼開源協議，僅供學術研究與教學示範。
+- 完整第三方開源軟體、預訓練模型與資料集授權清冊請見 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+
 ## 授權條款與引用方式
 
 本專案採用 GNU Affero General Public License v3.0（AGPL-3.0） 開源授權，完整條款請參閱 [`LICENSE`](./LICENSE)。
@@ -115,3 +125,18 @@ flake8 src/psychai
   url     = {https://doi.org/10.31234/wzffu_v1}
 }
 ```
+
+## AI 輔助開發與作者貢獻說明
+
+本專案秉持開放科學與學術透明原則，明確揭露人類作者與人工智慧（AI）在本函式庫中的分工：
+
+- 人類作者核心主導（劉世群 / Ivan Liu）：提出三層式物件導向架構、心理學多模態特徵體系（9 大模態與 POPL 開放心理詞典）、防資料洩漏交叉驗證、機率校準（ECE/Brier）與置換負對照規範，並提供源自情感計算課程的原始演算法原型；全程主導演算法驗收並對本庫承擔最終責任。
+- AI 程式助手的角色（開發期）：在人類作者的架構指導與程式碼審查下，AI 程式代理（如 Antigravity/Gemini、Claude Code、Codex 等）協助完成物件導向模組重構、英文註解與型別標註補全、統一三段式輸出介面適配與單元測試編寫；所有程式碼皆經確定性數值保真度驗證後方才合入倉庫。
+- AI 在運行期的嚴格邊界：第 1 層（特徵萃取）與第 2 層（融合／統計／心理測量／機器學習）100% 為確定性數學與統計運算，完全不呼叫任何大語言模型；僅第 3 層（`psychai.llm`）在研究者顯式呼叫時提供可選的模態路由推論與特徵轉文本功能。
+
+## 開源致謝與參考專案
+
+`psychai` 在核心演算法實作中基於以下開源科研庫與文件／出版工具建構，特此致謝：
+
+- 多模態、統計、NLP 與機器學習底層庫：[MediaPipe](https://github.com/google-ai-edge/mediapipe)、[openSMILE](https://github.com/audeering/opensmile-python)、[MNE-Python](https://github.com/mne-tools/mne-python)、[SHAP](https://github.com/shap/shap)、[scikit-learn](https://github.com/scikit-learn/scikit-learn)、[XGBoost](https://github.com/dmlc/xgboost)、[PyTorch](https://github.com/pytorch/pytorch)、[statsmodels](https://github.com/statsmodels/statsmodels)、[Plotly](https://github.com/plotly/plotly.py)、[OpenCV](https://github.com/opencv/opencv)、[Gensim](https://github.com/piskvorky/gensim)、[jieba](https://github.com/fxsjy/jieba)、[OpenCC](https://github.com/BYVoid/OpenCC) 與 [Ollama](https://github.com/ollama/ollama)。
+- 文件萃取與投稿體檢模組：[BabelDOC](https://github.com/funstory-ai/BabelDOC)（啟發 `psychai.document` 雙欄 PDF 版面萃取）與 [PaperPush](https://github.com/pachterlab/paperpush)（BSD-2-Clause；啟發 `psychai.publishing` 投稿前合規體檢）。

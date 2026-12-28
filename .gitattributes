@@ -1,0 +1,2 @@
+# Keep GitHub Linguist primary language accurately detected as Python
+src/psychai/workbench/ui/** linguist-vendored

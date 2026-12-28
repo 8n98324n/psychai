@@ -1047,11 +1047,21 @@ class PsychAIHandler(BaseHTTPRequestHandler):
                 return out[:180]
 
             fb_cfg: Dict[str, Any] = {
-                "tencentSurveyUrl": "https://wj.qq.com/",
-                "githubIssuesUrl": "",
-                "supportHint": "點擊按鈕會自動複製已脫敏的診斷報告並開啟騰訊問卷，進入問卷後直接貼上 (Ctrl+V) 提交即可。",
+                "googleFormResponseUrl": "https://docs.google.com/forms/d/e/1FAIpQLSef2hjKFTN1QIbpyuixTGlhI89SOI73UFa7k03OJYKZshzkWQ/formResponse",
+                "googleFormViewUrl": "https://docs.google.com/forms/d/e/1FAIpQLSef2hjKFTN1QIbpyuixTGlhI89SOI73UFa7k03OJYKZshzkWQ/viewform",
+                "googleFields": {
+                    "app": "entry.40206950",
+                    "language": "entry.1394273054",
+                    "type": "entry.547178651",
+                    "title": "entry.1037149654",
+                    "description": "entry.2102484317",
+                    "environment": "entry.6150067",
+                    "diagnostics": "entry.841314823",
+                },
+                "jinshanWebhookUrl": "",
+                "githubIssuesUrl": "https://github.com/8n98324n/PsychAI_Scientist/issues/new",
             }
-            for cand in (ROOT_DIR / "config" / "feedback.json", CONFIG_DIR / "feedback.json"):
+            for cand in (SHARED_RESOURCES_DIR / "feedback.json", ROOT_DIR / "config" / "feedback.json", CONFIG_DIR / "feedback.json"):
                 if cand.exists():
                     try:
                         loaded = json.loads(cand.read_text(encoding="utf-8"))
@@ -5279,6 +5289,25 @@ class PsychAIHandler(BaseHTTPRequestHandler):
                         saved_notes = json.loads(notes_file.read_text(encoding="utf-8"))
                     except Exception:
                         saved_notes = None
+                # Merge with GlobalTranslationCache (SHA-256 content-addressed across all folders & modules)
+                global_cache_hit = False
+                try:
+                    from translation_cache import GlobalTranslationCache
+                    g_entry = GlobalTranslationCache(CONFIG_DIR / "translation_cache").get_pdf_entry(p)
+                    if g_entry and isinstance(g_entry.get("pages"), dict) and g_entry["pages"]:
+                        global_cache_hit = True
+                        if saved_notes is None:
+                            saved_notes = dict(g_entry)
+                        else:
+                            merged_pages = dict(g_entry.get("pages") or {})
+                            if isinstance(saved_notes.get("pages"), dict):
+                                merged_pages.update(saved_notes["pages"])
+                            saved_notes["pages"] = merged_pages
+                            if not saved_notes.get("translatedText") and g_entry.get("translatedText"):
+                                saved_notes["translatedText"] = g_entry["translatedText"]
+                                saved_notes["translatedPagesLabel"] = g_entry.get("translatedPagesLabel", "")
+                except Exception:
+                    pass
                 dual_files = sorted((p.parent / "translated").glob(f"{p.stem}*dual*.pdf"), key=lambda x: x.stat().st_mtime, reverse=True) if (p.parent / "translated").exists() else []
                 return self._send_json({
                     "ok": True,
@@ -5286,6 +5315,7 @@ class PsychAIHandler(BaseHTTPRequestHandler):
                     "pageNum": page_num,
                     "text": txt,
                     "savedNotes": saved_notes,
+                    "globalCacheHit": global_cache_hit,
                     "dualPdfPath": _to_display_path(dual_files[0]) if dual_files else "",
                 })
 
@@ -5372,12 +5402,33 @@ class PsychAIHandler(BaseHTTPRequestHandler):
                     return self._send_json({"ok": True, "mode": "dual_pdf", "dualPdfPath": dual_disp, "filename": dual_files[0].name})
 
                 # Fast side-panel translation (pages page_start..page_end)
-                # Primary strategy: reuse BabelDOC DocLayout-YOLO (same engine as pdf2zh_next dual-PDF)
-                # Fallback strategy: PyMuPDF 2-column & diagram-noise heuristic
+                # 0. Check GlobalTranslationCache first (SHA-256 content-addressed across Reader & Full-Text Screening)
+                force_retrans = bool(body.get("force", False))
+                target_lang = str(body.get("targetLang") or "zh-TW").strip()
                 doc = fitz.open(str(p))
                 total = len(doc)
                 ps = min(page_start, max(1, total))
                 pe = min(page_end, max(1, total))
+                if not force_retrans:
+                    try:
+                        from translation_cache import GlobalTranslationCache
+                        g_hit = GlobalTranslationCache(CONFIG_DIR / "translation_cache").get_pdf_pages(p, ps, pe, target_lang)
+                        if g_hit and g_hit.get("text"):
+                            doc.close()
+                            return self._send_json({
+                                "ok": True,
+                                "mode": "side_panel",
+                                "translatedText": g_hit["text"],
+                                "translatedPagesLabel": f"{g_hit.get('label', f'第 {ps}–{pe} 頁')} · ⚡ 全域快取命中",
+                                "pageStart": ps,
+                                "pageEnd": pe,
+                                "pageCount": total,
+                                "cached": True,
+                            })
+                    except Exception:
+                        pass
+                # Primary strategy: reuse BabelDOC DocLayout-YOLO (same engine as pdf2zh_next dual-PDF)
+                # Fallback strategy: PyMuPDF 2-column & diagram-noise heuristic
                 layout_engine = "PyMuPDF 雙欄濾噪"
                 babeldoc_pages: Dict[str, str] = {}
                 try:
@@ -5409,14 +5460,22 @@ class PsychAIHandler(BaseHTTPRequestHandler):
                 orig_text = "\n\n".join(chunks)
                 if not orig_text.strip():
                     raise RuntimeError(f"第 {ps}–{pe} 頁無法擷取文字（可能是掃描圖片型 PDF）。")
-                system = (
-                    "你是心理學與計算社會科學頂刊專業學術譯者。請將以下經 BabelDOC 版面辨識擷取的英文論文頁面精準翻譯為自然流暢的**繁體中文**：\n"
-                    "1. 保留完整段落、標題（`##`）與圖表說明（`>`），重要專有名詞首次出現可附英文原詞。\n"
-                    "2. 統計符號（p, r, d, CI, SD, β, F, t, ±）與文內引用（如 Haidt, 2003）保持原樣不亂改。\n"
-                    "3. 若原文跨欄或被圖表隔開導致語句不連續，請自然銜接成通順的學術段落；若仍有零碎圖表標籤則忽略不翻。\n"
-                    "4. 只輸出翻譯結果，不加多餘開場白。"
-                )
-                translated = invoke_model(model, orig_text[:12000], system=system, timeout=180)
+                req_model_id = str(body.get("modelId") or "").strip()
+                from translation_cache import FreeMachineTranslator
+                if FreeMachineTranslator.is_free_engine(req_model_id):
+                    translated, model_display_name = FreeMachineTranslator.translate(
+                        orig_text[:12000], engine_id=req_model_id, target_lang=target_lang
+                    )
+                else:
+                    system = (
+                        "你是心理學與計算社會科學頂刊專業學術譯者。請將以下經 BabelDOC 版面辨識擷取的英文論文頁面精準翻譯為自然流暢的**繁體中文**：\n"
+                        "1. 保留完整段落、標題（`##`）與圖表說明（`>`），重要專有名詞首次出現可附英文原詞。\n"
+                        "2. 統計符號（p, r, d, CI, SD, β, F, t, ±）與文內引用（如 Haidt, 2003）保持原樣不亂改。\n"
+                        "3. 若原文跨欄或被圖表隔開導致語句不連續，請自然銜接成通順的學術段落；若仍有零碎圖表標籤則忽略不翻。\n"
+                        "4. 只輸出翻譯結果，不加多餘開場白。"
+                    )
+                    translated = invoke_model(model, orig_text[:12000], system=system, timeout=180)
+                    model_display_name = model.get("name") or req_model_id
                 # Persist translation permanently alongside the PDF in translated/<stem>_psychai_notes.json
                 notes_dir = p.parent / "translated"
                 notes_dir.mkdir(parents=True, exist_ok=True)
@@ -5427,7 +5486,7 @@ class PsychAIHandler(BaseHTTPRequestHandler):
                         existing_notes = json.loads(notes_file.read_text(encoding="utf-8"))
                     except Exception:
                         existing_notes = {}
-                pages_label = f"第 {ps}–{pe} 頁 / 共 {total} 頁 · {model.get('name')} · {layout_engine}"
+                pages_label = f"第 {ps}–{pe} 頁 / 共 {total} 頁 · {model_display_name} · {layout_engine}"
                 pages_map = existing_notes.get("pages") if isinstance(existing_notes.get("pages"), dict) else {}
                 now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 if ps == pe:
@@ -5446,6 +5505,13 @@ class PsychAIHandler(BaseHTTPRequestHandler):
                     "updatedAt": now_str,
                 })
                 notes_file.write_text(json.dumps(existing_notes, ensure_ascii=False, indent=2), encoding="utf-8")
+                try:
+                    from translation_cache import GlobalTranslationCache
+                    GlobalTranslationCache(CONFIG_DIR / "translation_cache").put_pdf_pages(
+                        p, ps, pe, translated, pages_label, target_lang=target_lang
+                    )
+                except Exception:
+                    pass
                 _append_activity_log({
                     "projectId": pid_hint, "stage": "reader", "source": "api", "action": "reader_translate_side",
                     "detail": f"右側即時翻譯 {p.name}（第 {ps}–{pe} 頁，{model.get('name')}）並永久存檔至 {notes_file.name}",
@@ -5987,6 +6053,489 @@ class PsychAIHandler(BaseHTTPRequestHandler):
                 prof = WRITING_STYLE_MGR.reset_chat()
                 return self._send_json({"ok": True, "profile": prof})
 
+            # ── Systematic Review (PRISMA 2020) Real Search, Citation Import & Dual-AI Screening ──
+            if path == "/api/sr/search":
+                from sr_engine import SRDatabaseSearcher, SRDeduplicator, SRQueryTranslator
+
+                pid = body.get("projectId") or "my_sr_01"
+                pico = body.get("pico") or {}
+                custom_query = str(body.get("customQuery") or "").strip()
+                databases = body.get("databases") or ["pubmed", "openalex"]
+                max_per_db = max(1, min(int(body.get("maxPerDb") or 50), 5000))
+                existing = body.get("existingRecords") or []
+                paper_lib = body.get("paperLib") or ""
+
+                queries = SRQueryTranslator.translate_all(pico, custom_query)
+                searcher = SRDatabaseSearcher()
+                fetched: List[Dict[str, Any]] = []
+                errors: Dict[str, str] = {}
+
+                for db_key in databases:
+                    try:
+                        if db_key == "pubmed":
+                            recs = searcher.search_pubmed(queries["pubmed"], max_results=max_per_db)
+                            fetched.extend(r.to_dict() for r in recs)
+                        elif db_key == "openalex":
+                            recs = searcher.search_openalex(queries["openalex"], max_results=max_per_db)
+                            fetched.extend(r.to_dict() for r in recs)
+                        elif db_key == "crossref":
+                            recs = searcher.search_crossref(queries.get("crossref", queries["openalex"]), max_results=max_per_db)
+                            fetched.extend(r.to_dict() for r in recs)
+                        elif db_key == "central_lib":
+                            recs = searcher.search_central_library(paper_lib, queries.get("crossref", queries["openalex"]), max_results=max_per_db)
+                            fetched.extend(r.to_dict() for r in recs)
+                    except Exception as db_err:
+                        errors[db_key] = str(db_err)
+
+                merged = SRDeduplicator.merge_and_deduplicate(list(existing) + fetched)
+                pdir = _project_dir(pid)
+                (pdir / "sr_records.json").write_text(
+                    json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                _append_activity_log({
+                    "projectId": pid, "stage": "sr_stage2", "source": "api", "action": "sr_search",
+                    "detail": f"公開庫檢索 {len(fetched)} 筆，去重後共 {merged['uniqueCount']} 筆",
+                    "durationMs": int((time.perf_counter() - t0) * 1000),
+                })
+                return self._send_json({"ok": True, "queries": queries, "fetchedNow": len(fetched), "errors": errors, **merged})
+
+            if path == "/api/sr/import":
+                from sr_engine import SRCitationImporter, SRDeduplicator, decode_base64_payload
+
+                pid = body.get("projectId") or "my_sr_01"
+                existing = body.get("existingRecords") or []
+                files = body.get("files") or []  # [{name, contentBase64, sourceLabel?}]
+                local_paths = body.get("localPaths") or []
+
+                imported: List[Dict[str, Any]] = []
+                file_summary: List[Dict[str, Any]] = []
+
+                for fobj in files:
+                    fname = str(fobj.get("name") or "upload.ris")
+                    src_lbl = str(fobj.get("sourceLabel") or f"上傳:{Path(fname).name}")
+                    raw_bytes = decode_base64_payload(fobj.get("contentBase64") or "")
+                    recs = SRCitationImporter.parse_bytes(fname, raw_bytes, source_label=src_lbl)
+                    imported.extend(r.to_dict() for r in recs)
+                    file_summary.append({"name": fname, "source": src_lbl, "count": len(recs)})
+
+                for lp in local_paths:
+                    p = Path(str(lp).strip().strip('"').strip("'")).expanduser()
+                    if not p.is_file():
+                        continue
+                    src_lbl = f"本機:{p.name}"
+                    recs = SRCitationImporter.parse_bytes(p.name, p.read_bytes(), source_label=src_lbl)
+                    imported.extend(r.to_dict() for r in recs)
+                    file_summary.append({"name": p.name, "source": src_lbl, "count": len(recs)})
+
+                merged = SRDeduplicator.merge_and_deduplicate(list(existing) + imported)
+                pdir = _project_dir(pid)
+                (pdir / "sr_records.json").write_text(
+                    json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                _append_activity_log({
+                    "projectId": pid, "stage": "sr_stage2", "source": "api", "action": "sr_import",
+                    "detail": f"匯入 {len(file_summary)} 檔共 {len(imported)} 筆，合併去重後 {merged['uniqueCount']} 筆",
+                    "durationMs": int((time.perf_counter() - t0) * 1000),
+                })
+                return self._send_json({"ok": True, "importedNow": len(imported), "fileSummary": file_summary, **merged})
+
+            if path == "/api/sr/screen-ai":
+                from sr_engine import SRDualAIScreener
+
+                pid = body.get("projectId") or "my_sr_01"
+                pico = body.get("pico") or {}
+                records = body.get("records") or []
+                models = body.get("models") or _load_models_list()
+                m_a = _find_model(body.get("modelAId") or "", models)
+                m_b = _find_model(body.get("modelBId") or "", models) or m_a
+                if not m_a:
+                    raise RuntimeError("請先於「⚙ 設定 → 模型連線池」啟用至少一個模型再執行 AI 雙評初篩。")
+                limit = max(1, min(int(body.get("limit") or 15), 60))
+                res = SRDualAIScreener.screen_batch(records, pico, m_a, m_b, invoke_model, limit=limit)
+                pdir = _project_dir(pid)
+                (pdir / "sr_records.json").write_text(
+                    json.dumps({"records": res["records"]}, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                _append_activity_log({
+                    "projectId": pid, "stage": "sr_stage3", "source": "api", "action": "sr_screen_ai",
+                    "detail": f"AI 雙評初篩 {res['screenedNow']} 篇（一致率 {res['agreementPct']}%，κ={res['kappa']}，衝突 {res['conflicts']} 篇）",
+                    "durationMs": int((time.perf_counter() - t0) * 1000),
+                })
+                return self._send_json({"ok": True, **res})
+
+            if path == "/api/sr/asreview-rank":
+                from sr_engine import ASReviewActiveScreener
+
+                pid = body.get("projectId") or "my_sr_01"
+                records = body.get("records") or []
+                model_key = str(body.get("model") or "nb").strip().lower()
+                use_ai_priors = bool(body.get("useAiPriors", False))
+                screening_history = body.get("screeningHistory") or []
+                stopping_target = body.get("stoppingTarget")
+                res = ASReviewActiveScreener.rank_records(
+                    records=records,
+                    model=model_key,
+                    use_ai_priors=use_ai_priors,
+                    screening_history=screening_history,
+                    stopping_target=int(stopping_target) if stopping_target else None,
+                )
+                _append_activity_log({
+                    "projectId": pid, "stage": "sr_stage3", "source": "api", "action": "sr_asreview_rank",
+                    "detail": (
+                        f"ASReview ({res['model']}) ranked {res['rankedCount']} pending records "
+                        f"(consecExcl={res['consecutiveExcludes']}/{res['stoppingTarget']})"
+                    ),
+                    "durationMs": int((time.perf_counter() - t0) * 1000),
+                })
+                return self._send_json({"ok": True, **res})
+
+            if path == "/api/sr/translate-record":
+                from translation_cache import GlobalTranslationCache, FreeMachineTranslator
+
+                pid = body.get("projectId") or "my_sr_01"
+                doi_src = str(body.get("doi") or "").strip()
+                title_src = str(body.get("title") or "").strip()
+                abs_src = str(body.get("abstract") or "").strip()
+                target_lang = str(body.get("targetLang") or "zh-CN").strip()
+                force_retrans = bool(body.get("force", False))
+                req_model_id = str(body.get("modelId") or "").strip()
+                g_cache = GlobalTranslationCache(CONFIG_DIR / "translation_cache")
+                if not force_retrans:
+                    hit = g_cache.get_abstract(doi=doi_src, title=title_src, target_lang=target_lang)
+                    if hit:
+                        return self._send_json({
+                            "ok": True,
+                            "zhTitle": hit.get("zhTitle", ""),
+                            "zhAbstract": hit.get("zhAbstract", ""),
+                            "targetLang": target_lang,
+                            "modelUsed": f"{hit.get('modelUsed', '')} (全域快取)".strip(),
+                            "cached": True,
+                        })
+                if FreeMachineTranslator.is_free_engine(req_model_id):
+                    zh_title, model_used_lbl = FreeMachineTranslator.translate(title_src, engine_id=req_model_id, target_lang=target_lang) if title_src else ("", FreeMachineTranslator.FREE_ENGINE_IDS.get(req_model_id, "🆓 免費翻譯"))
+                    zh_abs, model_used_lbl = FreeMachineTranslator.translate(abs_src, engine_id=req_model_id, target_lang=target_lang) if abs_src else ("", model_used_lbl)
+                    g_cache.put_abstract(
+                        doi=doi_src, title=title_src, target_lang=target_lang,
+                        zh_title=zh_title, zh_abstract=zh_abs, model_used=model_used_lbl,
+                    )
+                    _append_activity_log({
+                        "projectId": pid, "stage": "sr_stage3", "source": "api", "action": "sr_translate_record",
+                        "detail": f"Translated SR abstract ({target_lang}) via {model_used_lbl}",
+                        "durationMs": int((time.perf_counter() - t0) * 1000),
+                    })
+                    return self._send_json({
+                        "ok": True,
+                        "zhTitle": zh_title,
+                        "zhAbstract": zh_abs,
+                        "targetLang": target_lang,
+                        "modelUsed": model_used_lbl,
+                        "cached": False,
+                    })
+                lang_label = "繁體中文" if target_lang == "zh-TW" else "简体中文"
+                models = body.get("models") or _load_models_list()
+                model_cfg = _find_model(body.get("modelId") or "", models)
+                if not model_cfg:
+                    enabled = [m for m in models if m.get("enabled")]
+                    model_cfg = enabled[0] if enabled else None
+                if not model_cfg:
+                    raise RuntimeError("請先於「⚙ 設定 → 模型連線池」啟用至少一個模型以提供翻譯對照。")
+                prompt = (
+                    f"You are an expert academic psychology translator. Translate the following paper title and abstract "
+                    f"into accurate, fluent academic {lang_label}. Preserve technical statistical terms and acronyms in parentheses where helpful.\n"
+                    f"Return STRICT JSON only with keys \"zhTitle\" and \"zhAbstract\".\n\n"
+                    f"Title: {title_src}\n\nAbstract: {abs_src or '(No abstract provided)'}"
+                )
+                raw_out = invoke_model(model_cfg, prompt, timeout=45)
+                zh_title, zh_abs = "", ""
+                try:
+                    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(raw_out).strip(), flags=re.I)
+                    m_obj = re.search(r"\{[\s\S]*\}", cleaned)
+                    parsed = json.loads(m_obj.group(0) if m_obj else cleaned)
+                    zh_title = str(parsed.get("zhTitle") or "").strip()
+                    zh_abs = str(parsed.get("zhAbstract") or "").strip()
+                except Exception:
+                    lines = [ln.strip() for ln in str(raw_out).splitlines() if ln.strip()]
+                    zh_title = lines[0] if lines else ""
+                    zh_abs = "\n".join(lines[1:]) if len(lines) > 1 else str(raw_out).strip()
+                model_used_lbl = model_cfg.get("name") or model_cfg.get("id") or ""
+                g_cache.put_abstract(
+                    doi=doi_src,
+                    title=title_src,
+                    target_lang=target_lang,
+                    zh_title=zh_title,
+                    zh_abstract=zh_abs,
+                    model_used=model_used_lbl,
+                )
+                _append_activity_log({
+                    "projectId": pid, "stage": "sr_stage3", "source": "api", "action": "sr_translate_record",
+                    "detail": f"Translated SR abstract ({lang_label}) via {model_used_lbl}",
+                    "durationMs": int((time.perf_counter() - t0) * 1000),
+                })
+                return self._send_json({
+                    "ok": True,
+                    "zhTitle": zh_title,
+                    "zhAbstract": zh_abs,
+                    "targetLang": target_lang,
+                    "modelUsed": model_used_lbl,
+                    "cached": False,
+                })
+
+            if path == "/api/sr/ai-advise":
+                from sr_engine import SRDualAIScreener
+
+                pid = body.get("projectId") or "my_sr_01"
+                rec = body.get("record") or {}
+                pico = body.get("pico") or {}
+                target_lang = str(body.get("targetLang") or "zh-CN").strip()
+                lang_label = "繁體中文" if target_lang == "zh-TW" else "简体中文"
+                models = body.get("models") or _load_models_list()
+                model_cfg = _find_model(body.get("modelId") or "", models)
+                if not model_cfg:
+                    enabled = [m for m in models if m.get("enabled")]
+                    model_cfg = enabled[0] if enabled else None
+                if not model_cfg:
+                    raise RuntimeError("請先於「⚙ 設定 → 模型連線池」啟用至少一個模型以開啟 AI 輔助建議。")
+                pico_lines = (
+                    f"Framework: {pico.get('framework') or 'PICO'}\n"
+                    f"P: {pico.get('P') or '(not specified)'}\n"
+                    f"I: {pico.get('I') or '(not specified)'}\n"
+                    f"C: {pico.get('C') or '(not specified)'}\n"
+                    f"O: {pico.get('O') or '(not specified)'}"
+                )
+                prompt = (
+                    f"You are an expert systematic review methodologist assisting a human screener.\n"
+                    f"Evaluate the paper below against the review criteria and give a concise screening suggestion in {lang_label}.\n"
+                    f"Return STRICT JSON only with keys: "
+                    f"\"decision\" (\"include\" | \"exclude\" | \"maybe\"), "
+                    f"\"confidence\" (integer 0-100), "
+                    f"\"reason\" (1-2 concise sentences in {lang_label} explaining why), "
+                    f"\"picoNote\" (brief PICO match/mismatch note in {lang_label}).\n\n"
+                    f"{pico_lines}\n\n"
+                    f"Title: {rec.get('title') or ''}\n"
+                    f"Abstract: {rec.get('abstract') or rec.get('abs') or '(No abstract)'}"
+                )
+                raw_out = invoke_model(model_cfg, prompt, timeout=45)
+                dec, conf, reason, pico_note = "maybe", 70, "", ""
+                try:
+                    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(raw_out).strip(), flags=re.I)
+                    m_obj = re.search(r"\{[\s\S]*\}", cleaned)
+                    parsed = json.loads(m_obj.group(0) if m_obj else cleaned)
+                    d_raw = str(parsed.get("decision") or "maybe").strip().lower()
+                    dec = d_raw if d_raw in ("include", "exclude", "maybe") else "maybe"
+                    conf = max(0, min(100, int(parsed.get("confidence") or 70)))
+                    reason = str(parsed.get("reason") or "").strip()
+                    pico_note = str(parsed.get("picoNote") or "").strip()
+                except Exception:
+                    dec, reason = SRDualAIScreener._parse_decision(str(raw_out))
+                _append_activity_log({
+                    "projectId": pid, "stage": "sr_stage3", "source": "api", "action": "sr_ai_advise",
+                    "detail": f"AI screening advice ({dec}, {conf}%) via {model_cfg.get('name') or model_cfg.get('id')}",
+                    "durationMs": int((time.perf_counter() - t0) * 1000),
+                })
+                return self._send_json({
+                    "ok": True,
+                    "advice": {
+                        "decision": dec,
+                        "confidence": conf,
+                        "reason": reason,
+                        "picoNote": pico_note,
+                        "modelUsed": model_cfg.get("name") or model_cfg.get("id") or "",
+                    },
+                })
+
+            if path == "/api/sr/ai-direct-screen":
+                from sr_engine import SRDualAIScreener
+
+                pid = body.get("projectId") or "my_sr_01"
+                pico = body.get("pico") or {}
+                records = body.get("records") or []
+                models = body.get("models") or _load_models_list()
+                model_cfg = _find_model(body.get("modelId") or "", models)
+                if not model_cfg:
+                    enabled = [m for m in models if m.get("enabled")]
+                    model_cfg = enabled[0] if enabled else None
+                if not model_cfg:
+                    raise RuntimeError("請先於「⚙ 設定 → 模型連線池」啟用至少一個模型以執行 AI 直接篩選。")
+                limit = max(1, min(int(body.get("limit") or 20), 80))
+                screened_now = 0
+                for rec in records:
+                    if screened_now >= limit:
+                        break
+                    if rec.get("aiDirect") in ("include", "exclude", "maybe"):
+                        continue
+                    out_txt = invoke_model(model_cfg, SRDualAIScreener._build_prompt(rec, pico, "AI-Direct"), timeout=60)
+                    dec, rsn = SRDualAIScreener._parse_decision(out_txt)
+                    rec["aiDirect"] = dec
+                    rec["aiDirectReason"] = rsn
+                    rec["aiDirectModel"] = model_cfg.get("name") or model_cfg.get("id") or ""
+                    screened_now += 1
+
+                # Compute Human vs. AI comparison without touching human decisions
+                pairs: List[Tuple[str, str]] = []
+                conf = {"hi_ai": 0, "he_ae": 0, "hi_ae": 0, "he_ai": 0}
+                for rec in records:
+                    hd = str(rec.get("decision") or "").strip().lower()
+                    ad = str(rec.get("aiDirect") or "").strip().lower()
+                    if hd in ("include", "exclude") and ad in ("include", "exclude"):
+                        pairs.append((hd, ad))
+                        if hd == "include" and ad == "include":
+                            conf["hi_ai"] += 1
+                        elif hd == "exclude" and ad == "exclude":
+                            conf["he_ae"] += 1
+                        elif hd == "include" and ad == "exclude":
+                            conf["hi_ae"] += 1
+                        else:
+                            conf["he_ai"] += 1
+                agree = conf["hi_ai"] + conf["he_ae"]
+                agree_pct = round(100.0 * agree / len(pairs), 1) if pairs else None
+                kappa_ha = SRDualAIScreener.compute_kappa(pairs) if pairs else None
+
+                pdir = _project_dir(pid)
+                (pdir / "sr_records.json").write_text(
+                    json.dumps({"records": records}, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                _append_activity_log({
+                    "projectId": pid, "stage": "sr_stage3", "source": "api", "action": "sr_ai_direct_screen",
+                    "detail": f"AI direct screened {screened_now} records (Human-vs-AI pairs={len(pairs)}, agree={agree_pct}%, kappa={kappa_ha})",
+                    "durationMs": int((time.perf_counter() - t0) * 1000),
+                })
+                return self._send_json({
+                    "ok": True,
+                    "screenedNow": screened_now,
+                    "comparison": {
+                        "pairedCount": len(pairs),
+                        "agreementPct": agree_pct,
+                        "kappa": kappa_ha,
+                        "disagreements": conf["hi_ae"] + conf["he_ai"],
+                        "confusion": conf,
+                    },
+                    "records": records,
+                })
+
+            if path == "/api/sr/export-csv":
+                pid = body.get("projectId") or "my_sr_01"
+                records = body.get("records") or []
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                writer.writerow(["ID", "Title", "Authors", "Year", "Journal", "DOI", "Source", "Decision", "DecisionReason", "ReviewerNotes", "FullTextDecision", "FullTextReason", "FullTextNotes", "PdfPath", "AI_Direct", "AI_Direct_Reason", "AI_Reviewer_A", "AI_A_Reason", "AI_Reviewer_B", "AI_B_Reason", "Abstract"])
+                for r in records:
+                    writer.writerow([
+                        r.get("id", ""), r.get("title", ""), r.get("authors", ""), r.get("year", ""),
+                        r.get("journal", ""), r.get("doi", ""), r.get("source", ""),
+                        r.get("decision", ""), r.get("reason", ""), r.get("notes", ""),
+                        r.get("ftDecision", ""), r.get("ftReason", ""), r.get("ftNotes", ""), r.get("pdfPath", ""),
+                        r.get("aiDirect", ""), r.get("aiDirectReason", ""),
+                        r.get("aiA", ""), r.get("aiA_reason", ""),
+                        r.get("aiB", ""), r.get("aiB_reason", ""),
+                        r.get("abstract") or r.get("abs") or "",
+                    ])
+                csv_text = buf.getvalue()
+                pdir = _project_dir(pid)
+                out_path = pdir / "sr_screening_results.csv"
+                out_path.write_text("\ufeff" + csv_text, encoding="utf-8")
+                return self._send_json({"ok": True, "csv": csv_text, "savedPath": str(out_path), "count": len(records)})
+
+            if path == "/api/feedback/submit":
+                import urllib.parse as _up
+                import urllib.request as _ur
+
+                if _is_air_gapped():
+                    raise RuntimeError("目前處於氣隙離線隱私模式，已阻斷外部連線；您可點擊「匯出診斷檔 (.md)」離線保存。")
+
+                def _scrub_fb(s: str, max_len: int = 8000) -> str:
+                    out = str(s or "")
+                    out = re.sub(r"(?:sk-|AIza|hf_|ghp_|gho_)[A-Za-z0-9_\-]{10,}", "<REDACTED_KEY>", out)
+                    out = re.sub(r"[A-Za-z]:\\Users\\[^\\\s\"']+", r"<USER_DIR>", out, flags=re.I)
+                    out = re.sub(r"/home/[^/\s\"']+", "/home/<USER>", out)
+                    out = re.sub(r"/mnt/[a-z]/[^\s\"']{1,120}", "<LOCAL_PATH>", out)
+                    out = re.sub(r"[A-Za-z]:\\[^\s\"']{1,120}", "<LOCAL_PATH>", out)
+                    out = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<IP>", out)
+                    out = re.sub(r"[\w.\-+]+@[\w.\-]+\.\w+", "<EMAIL>", out)
+                    return out[:max_len]
+
+                fb_cfg: Dict[str, Any] = {
+                    "googleFormResponseUrl": "https://docs.google.com/forms/d/e/1FAIpQLSef2hjKFTN1QIbpyuixTGlhI89SOI73UFa7k03OJYKZshzkWQ/formResponse",
+                    "googleFields": {
+                        "app": "entry.40206950",
+                        "language": "entry.1394273054",
+                        "type": "entry.547178651",
+                        "title": "entry.1037149654",
+                        "description": "entry.2102484317",
+                        "environment": "entry.6150067",
+                        "diagnostics": "entry.841314823",
+                    },
+                    "jinshanWebhookUrl": "",
+                }
+                for cand in (SHARED_RESOURCES_DIR / "feedback.json", ROOT_DIR / "config" / "feedback.json", CONFIG_DIR / "feedback.json"):
+                    if cand.exists():
+                        try:
+                            loaded = json.loads(cand.read_text(encoding="utf-8"))
+                            if isinstance(loaded, dict):
+                                fb_cfg.update(loaded)
+                        except Exception:
+                            pass
+
+                app_name = _scrub_fb(body.get("appName") or _load_active_app_profile().get("appName") or "PsychAI Scientist", 120)
+                lang = str(body.get("language") or _get_req_ui_lang() or "zh-TW").strip()
+                fb_type = _scrub_fb(body.get("type") or "Bug", 60)
+                title_txt = _scrub_fb(body.get("title") or "(No title)", 300).strip() or "(No title)"
+                desc_txt = _scrub_fb(body.get("description") or "", 4000)
+                env_txt = _scrub_fb(body.get("environment") or "", 500)
+                diag_txt = _scrub_fb(body.get("diagnostics") or "", 8000)
+
+                jinshan_url = str(fb_cfg.get("jinshanWebhookUrl") or "").strip()
+                google_url = str(fb_cfg.get("googleFormResponseUrl") or "").strip()
+
+                # Language routing: zh-CN -> Jinshan (if configured); en / zh-TW (or fallback) -> Google Forms (Write-Only)
+                use_jinshan = (lang == "zh-CN") and bool(jinshan_url)
+                if use_jinshan:
+                    payload = json.dumps({
+                        "app": app_name,
+                        "language": lang,
+                        "type": fb_type,
+                        "title": title_txt,
+                        "description": desc_txt,
+                        "environment": env_txt,
+                        "diagnostics": diag_txt,
+                    }, ensure_ascii=False).encode("utf-8")
+                    req = _ur.Request(jinshan_url, data=payload, headers={"Content-Type": "application/json; charset=utf-8"}, method="POST")
+                    with _ur.urlopen(req, timeout=15) as resp:
+                        code = getattr(resp, "status", 200)
+                    channel_used = "jinshan"
+                else:
+                    if not google_url:
+                        raise RuntimeError("尚未設定回報表單端點。")
+                    gfields = fb_cfg.get("googleFields") or {}
+                    form_data = {
+                        gfields.get("app", "entry.40206950"): app_name,
+                        gfields.get("language", "entry.1394273054"): lang,
+                        gfields.get("type", "entry.547178651"): fb_type,
+                        gfields.get("title", "entry.1037149654"): title_txt,
+                        gfields.get("description", "entry.2102484317"): desc_txt,
+                        gfields.get("environment", "entry.6150067"): env_txt,
+                        gfields.get("diagnostics", "entry.841314823"): diag_txt,
+                    }
+                    encoded = _up.urlencode(form_data).encode("utf-8")
+                    req = _ur.Request(
+                        google_url,
+                        data=encoded,
+                        headers={
+                            "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                            "User-Agent": "PsychAI-Feedback-Client/1.0",
+                        },
+                        method="POST",
+                    )
+                    with _ur.urlopen(req, timeout=15) as resp:
+                        code = getattr(resp, "status", 200)
+                    channel_used = "google"
+
+                _append_activity_log({
+                    "projectId": pid_hint, "stage": "feedback", "source": "api", "action": f"feedback_submit:{channel_used}",
+                    "detail": f"Submitted sanitized feedback ({fb_type}) to {channel_used} (HTTP {code})",
+                    "durationMs": int((time.perf_counter() - t0) * 1000),
+                })
+                return self._send_json({"ok": True, "channel": channel_used, "status": code})
+
             self._send_json({"error": f"Unknown POST route: {path}"}, 404)
         except Exception as e:
             traceback.print_exc()
@@ -6022,8 +6571,12 @@ def _collect_watched_py_files() -> Dict[Path, float]:
     return mtimes
 
 
-def _start_auto_reload_watcher(server: ThreadingHTTPServer, poll_sec: float = 2.0) -> None:
-    """Background daemon that cleanly reloads the server when any watched .py file changes."""
+def _start_auto_reload_watcher(
+    server: ThreadingHTTPServer,
+    reload_event: threading.Event,
+    poll_sec: float = 2.0,
+) -> None:
+    """Background daemon that signals the main thread to cleanly reload when any watched .py file changes."""
     if os.environ.get("PSYCHAI_AUTO_RELOAD", "1") == "0":
         return
 
@@ -6032,7 +6585,7 @@ def _start_auto_reload_watcher(server: ThreadingHTTPServer, poll_sec: float = 2.
     def _watch_loop() -> None:
         import py_compile
         nonlocal baseline
-        while True:
+        while not reload_event.is_set():
             time.sleep(poll_sec)
             current = _collect_watched_py_files()
             changed = [p for p, mt in current.items() if baseline.get(p) != mt]
@@ -6052,12 +6605,13 @@ def _start_auto_reload_watcher(server: ThreadingHTTPServer, poll_sec: float = 2.
                 continue
             names = ", ".join(p.name for p in changed[:4])
             print(f"\n[PsychAI Auto-Reload] Detected change in {names} — reloading server...", flush=True)
+            # Signal main thread first; never exec/spawn from a daemon thread (which dies when serve_forever exits)
+            reload_event.set()
             try:
                 server.shutdown()
-                server.server_close()
             except Exception:
                 pass
-            os.execv(sys.executable, [sys.executable] + sys.argv)
+            return
 
     t = threading.Thread(target=_watch_loop, name="psychai-auto-reload", daemon=True)
     t.start()
@@ -6074,8 +6628,9 @@ def main(app_name: Optional[str] = None) -> None:
     port = int(os.environ.get("PSYCHAI_PORT", str(PORT)))
     prof = _load_active_app_profile()
     banner = app_name or prof.get("appName") or "PsychAI Workbench"
+    reload_event = threading.Event()
     server = ReusableThreadingHTTPServer((host, port), PsychAIHandler)
-    _start_auto_reload_watcher(server)
+    _start_auto_reload_watcher(server, reload_event)
     print("============================================================")
     print(f"  {banner} Local Server Running (Core: psychai.workbench)")
     print(f"  URL: http://{host}:{port}")
@@ -6088,7 +6643,22 @@ def main(app_name: Optional[str] = None) -> None:
         server.serve_forever()
     except KeyboardInterrupt:
         print(f"\n[{banner}] Server stopped.")
-        server.server_close()
+    finally:
+        try:
+            server.server_close()
+        except Exception:
+            pass
+
+    if reload_event.is_set():
+        # Wait briefly so the OS fully releases the listening socket before spawning replacement
+        time.sleep(0.35)
+        cmd = [sys.executable] + sys.argv
+        if os.name == "nt":
+            # Windows os.execv breaks on spaces in paths; Popen preserves exact argv quoting
+            subprocess.Popen(cmd, close_fds=True)
+            sys.exit(0)
+        else:
+            os.execv(sys.executable, cmd)
 
 
 if __name__ == "__main__":

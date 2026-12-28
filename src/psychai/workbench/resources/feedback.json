@@ -1,0 +1,16 @@
+{
+  "googleFormResponseUrl": "https://docs.google.com/forms/d/e/1FAIpQLSef2hjKFTN1QIbpyuixTGlhI89SOI73UFa7k03OJYKZshzkWQ/formResponse",
+  "googleFormViewUrl": "https://docs.google.com/forms/d/e/1FAIpQLSef2hjKFTN1QIbpyuixTGlhI89SOI73UFa7k03OJYKZshzkWQ/viewform",
+  "googleFields": {
+    "app": "entry.40206950",
+    "language": "entry.1394273054",
+    "type": "entry.547178651",
+    "title": "entry.1037149654",
+    "description": "entry.2102484317",
+    "environment": "entry.6150067",
+    "diagnostics": "entry.841314823"
+  },
+  "jinshanWebhookUrl": "",
+  "jinshanFormUrl": "https://f.kdocs.cn/g/DnKNrgcE/",
+  "githubIssuesUrl": "https://github.com/8n98324n/PsychAI_Scientist/issues/new"
+}

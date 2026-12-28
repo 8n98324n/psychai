@@ -966,6 +966,25 @@
         "en": "[Psychological Basis]\nUnlike macro-expressions (0.5–4 s), micro-expressions (Ekman & Friesen, 1969) last only 40–500 ms and occur involuntarily when individuals conceal or suppress true feelings.\n\n[Computational Pipeline]\n1. Face ROI alignment with global head-motion subtraction.\n2. Farneback dense optical flow & optical strain across Upper (Brow), Mid (Eye/Cheek), and Lower (Mouth) FACS regions.\n3. Automatic Onset–Apex–Offset spotting (<= 500 ms) extracting 18 features (burst count, rate/min, duration ms, peak strain, upper/lower ratio, left-right hemiface asymmetry, suppression index) exported to micro_expression_features.csv for univariate & multimodal analysis."
       },
       "related": ["au12", "au06", "au04"]
+    },
+    "asreview_active_learning": {
+      "category": "systematic_review",
+      "title": {
+        "zh-TW": "ASReview 主動學習文獻篩選 (Active Learning)",
+        "zh-CN": "ASReview 主动学习文献筛选 (Active Learning)",
+        "en": "ASReview Active Learning Screening"
+      },
+      "short": {
+        "zh-TW": "參考 ASReview（van de Schoot et al., 2021, Nature Machine Intelligence）之研究者在迴路主動學習排序引擎，每標註一篇即即時重排剩餘文獻，將最可能納入的文獻置頂，大幅減少大規模綜述的初篩工作量。",
+        "zh-CN": "参考 ASReview（van de Schoot et al., 2021, Nature Machine Intelligence）的研究者在回路主动学习排序引擎，每标注一篇即实时重排剩余文献，将最可能纳入的文献置顶，大幅减少大规模综述的初筛工作量。",
+        "en": "Researcher-in-the-loop active learning prioritization inspired by ASReview (van de Schoot et al., 2021, Nature Machine Intelligence): re-ranks unlabeled abstracts after every decision so relevant studies surface first."
+      },
+      "full": {
+        "zh-TW": "【方法學來源】\nASReview（Automated Systematic Review，van de Schoot et al., 2021, Nature Machine Intelligence）是心理學與醫學系統性綜述領域最具代表性的開源主動學習框架（Apache-2.0）。\n\n【本工作台原生整合架構】\n1. 特徵提取：對標題（雙倍權重）與摘要建立 TF-IDF 詞／字元 N-gram 向量（自動支援英文與中文摘要）。\n2. 動態雙重平衡採樣（Double Balance）：克服系統性綜述中「納入篇數極少、排除篇數極多」的嚴重類別不平衡問題。\n3. 預設分類器：Multinomial Naive Bayes（alpha = 3.822，ASReview 基準測試預設超參數），另可切換 Logistic Regression 或 Linear SVM。\n4. Max Query 與 SAFE 停止規則：永遠將預測相關機率 P(Include) 最高的待篩選文獻排至下一張卡片，並即時追蹤連續排除篇數與累計納入發現曲線（Discovery Curve），協助研究者在達到停止閾值時有據可依地結束初篩。",
+        "zh-CN": "【方法学来源】\nASReview（Automated Systematic Review，van de Schoot et al., 2021, Nature Machine Intelligence）是心理学与医学系统性综述领域最具代表性的开源主动学习框架（Apache-2.0）。\n\n【本工作台原生整合架构】\n1. 特征提取：对标题（双倍权重）与摘要建立 TF-IDF 词/字符 N-gram 向量（自动支持英文与中文摘要）。\n2. 动态双重平衡采样（Double Balance）：克服系统性综述中“纳入篇数极少、排除篇数极多”的严重类别不平衡问题。\n3. 默认分类器：Multinomial Naive Bayes（alpha = 3.822，ASReview 基准测试默认超参数），另可切换 Logistic Regression 或 Linear SVM。\n4. Max Query 与 SAFE 停止规则：永远将预测相关概率 P(Include) 最高的待筛选文献排至下一张卡片，并实时追踪连续排除篇数与累计纳入发现曲线（Discovery Curve），协助研究者在达到停止阈值时有据可依地结束初筛。",
+        "en": "[Methodology Origin]\nASReview (van de Schoot et al., 2021, Nature Machine Intelligence) is the leading open-source (Apache-2.0) active learning framework for systematic reviews in psychology and medicine.\n\n[Native Integration Pipeline]\n1. Feature Extraction: TF-IDF word/character n-grams over title (double-weighted) + abstract (auto-supporting English & CJK).\n2. Dynamic Double-Balanced Resampling: Counteracts severe class imbalance in title/abstract screening.\n3. Classifiers: ASReview default Multinomial Naive Bayes (alpha = 3.822), plus Logistic Regression and Linear SVM.\n4. Max Query & SAFE Stopping Rule: Always surfaces the highest P(Include) unlabeled record next while tracking consecutive exclusions and the live cumulative Discovery Curve."
+      },
+      "related": ["openscientist_falsify", "paperpush_audit"]
     }
   }
 }

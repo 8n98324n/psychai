@@ -6566,6 +6566,7 @@ function renderSettingsModal() {
       ["mmLocal", "階段 4 · 本地／SSH 開源 MLLM（Head-FT / LoRA）"],
       ["vlmCritic", "階段 5 · VLM 圖表視覺質檢批評家"],
       ["writerMain", "階段 1 緒論 & 階段 5 論文主筆"],
+      ["translator", "🌐 摘要與論文翻譯模型（綜述對照翻譯 / PDF 翻譯）"],
       ["agentMain", "🤖 本機專案研究 Agent 執行大腦"],
     ];
     body.innerHTML = `
@@ -6964,179 +6965,2660 @@ Object.assign(TRACE_MAP, {
   sr_egger: { metric: "Egger's Regression Intercept p = .31 (No Significant Bias)", file: "outputs/meta/publication_bias.json → egger_test", script: "backend/pipelines/sr_stage4_meta.R (metafor::regtest, Line 78)", stats: "Trim-and-Fill imputed k = 2 studies; adjusted g = 0.54 (95% CI [0.39, 0.69])" },
 });
 
+function _ensureSrEligibilityCriteria(st) {
+  if (!Array.isArray(st.eligibilityCriteria) || !st.eligibilityCriteria.length) {
+    st.eligibilityCriteria = [
+      {
+        id: "IC1", type: "include",
+        text: "研究主題涉及目標核心技術／干預與目標心理構念（可轉為檢索關鍵詞）",
+        dbSearch: true, abstractScreen: true, fullTextScreen: false,
+      },
+      {
+        id: "IC2", type: "include",
+        text: "必須包含實證研究數據（量化或質性評估結果；不易用關鍵詞精準檢索，改於摘要／全文人工篩選）",
+        dbSearch: false, abstractScreen: true, fullTextScreen: true,
+      },
+      {
+        id: "EC1", type: "exclude",
+        text: "純觀點評論、社論、綜述文章或未包含人類樣本之純演算法論文",
+        dbSearch: false, abstractScreen: true, fullTextScreen: true,
+      },
+      {
+        id: "EC2", type: "exclude",
+        text: "未報告完整統計指標／無法取得全文或重複發表之同一樣本",
+        dbSearch: false, abstractScreen: false, fullTextScreen: true,
+      },
+    ];
+  }
+  return st.eligibilityCriteria;
+}
+
+function addSrCriterion(type) {
+  const list = _ensureSrEligibilityCriteria(STATE.sr.s1);
+  const prefix = type === "exclude" ? "EC" : "IC";
+  const cnt = list.filter(x => x.type === type).length + 1;
+  list.push({
+    id: `${prefix}${cnt}`,
+    type: type === "exclude" ? "exclude" : "include",
+    text: "",
+    dbSearch: false,
+    abstractScreen: true,
+    fullTextScreen: true,
+  });
+  saveState();
+  renderSrSearchProtocol();
+}
+
+function removeSrCriterion(idx) {
+  const list = _ensureSrEligibilityCriteria(STATE.sr.s1);
+  if (idx < 0 || idx >= list.length) return;
+  list.splice(idx, 1);
+  let ic = 0, ec = 0;
+  list.forEach(x => { x.id = x.type === "exclude" ? `EC${++ec}` : `IC${++ic}`; });
+  saveState();
+  renderSrSearchProtocol();
+}
+
+function promoteSrCriterionToConcept(idx) {
+  const list = _ensureSrEligibilityCriteria(STATE.sr.s1);
+  const item = list[idx];
+  if (!item) return;
+  item.dbSearch = true;
+  const concepts = _ensureSrConcepts(STATE.sr.s1);
+  const nextCode = `C${concepts.length + 1}`;
+  concepts.push({
+    code: nextCode,
+    name: (item.text || item.id).slice(0, 32),
+    keywords: "",
+  });
+  const curLogic = String(STATE.sr.s1.conceptLogic || "").trim();
+  const op = item.type === "exclude" ? "NOT" : "AND";
+  STATE.sr.s1.conceptLogic = curLogic ? `(${curLogic}) ${op} ${nextCode}` : nextCode;
+  saveState();
+  renderSrSearchProtocol();
+  toast(`✓ 已將 ${item.id} 轉為檢索概念 ${nextCode}，請於下方步驟 2 填入對應關鍵詞！`);
+}
+
+function copySrEligibilityMarkdown() {
+  const list = _ensureSrEligibilityCriteria(STATE.sr.s1);
+  const lines = [
+    "| 編號 | 類型 | 納入／排除標準內容 | 資料庫檢索 (DB Search) | 摘要人工篩選 (Abstract) | 全文篩選 (Full-Text) |",
+    "| :--- | :--- | :--- | :---: | :---: | :---: |",
+    ...list.map(c => `| ${c.id} | ${c.type === "include" ? "納入 (Inclusion)" : "排除 (Exclusion)"} | ${(c.text || "").replace(/\|/g, "/")} | ${c.dbSearch ? "✓" : "—"} | ${c.abstractScreen ? "✓" : "—"} | ${c.fullTextScreen ? "✓" : "—"} |`),
+  ];
+  const md = lines.join("\n");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(md).then(() => toast("📋 已複製論文用納入／排除標準分層對照表（Markdown）！"));
+  } else {
+    toast("📋 已準備好對照表，請於左側 PROSPERO 方案頁檢視");
+  }
+}
+
+function _ensureSrConcepts(st) {
+  if (!Array.isArray(st.concepts) || !st.concepts.length) {
+    const init = [];
+    if (st.I && st.I.trim()) init.push({ code: "C1", name: "核心干預／技術概念", keywords: st.I.trim() });
+    if (st.O && st.O.trim()) init.push({ code: `C${init.length + 1}`, name: "目標結果／測評概念", keywords: st.O.trim() });
+    if (st.P && st.P.trim()) init.push({ code: `C${init.length + 1}`, name: "研究族群概念", keywords: st.P.trim() });
+    if (!init.length) {
+      init.push(
+        { code: "C1", name: "大語言模型／對話式 AI", keywords: "large language model, LLM, conversational AI, chatbot" },
+        { code: "C2", name: "心理測評／心理評估", keywords: "psychological assessment, psychometric, mental health screening, interview" }
+      );
+    }
+    st.concepts = init;
+  }
+  if (!st.conceptLogic || !String(st.conceptLogic).trim()) {
+    st.conceptLogic = st.concepts.length >= 2
+      ? `(${st.concepts.map(c => c.code).join(" AND ")})`
+      : (st.concepts[0] ? st.concepts[0].code : "C1");
+  }
+  return st.concepts;
+}
+
+function addSrConcept() {
+  const concepts = _ensureSrConcepts(STATE.sr.s1);
+  const nextCode = `C${concepts.length + 1}`;
+  concepts.push({ code: nextCode, name: "", keywords: "" });
+  saveState();
+  renderSrSearchProtocol();
+}
+
+function removeSrConcept(idx) {
+  const concepts = _ensureSrConcepts(STATE.sr.s1);
+  if (concepts.length <= 1) return toast("⚠️ 至少須保留 1 個概念塊");
+  concepts.splice(idx, 1);
+  concepts.forEach((c, i) => { c.code = `C${i + 1}`; });
+  saveState();
+  renderSrSearchProtocol();
+}
+
+function appendSrLogicToken(tok) {
+  const cur = String(STATE.sr.s1.conceptLogic || "").trim();
+  STATE.sr.s1.conceptLogic = cur ? `${cur} ${tok}` : tok;
+  saveState();
+  renderSrSearchProtocol();
+}
+
+function _srPaperKey(rec) {
+  const doi = String((rec && rec.doi) || "").trim().toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//, "");
+  if (doi) return `doi:${doi}`;
+  const t = String((rec && rec.title) || "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+  return t ? `title:${t.slice(0, 120)}` : `id:${(rec && rec.id) || ""}`;
+}
+
+function _syncSrDecisionLedger(rec, roundNameHint) {
+  if (!rec) return;
+  const st2 = STATE.sr.s2;
+  if (!st2.decisionLedger || typeof st2.decisionLedger !== "object") st2.decisionLedger = {};
+  const k = _srPaperKey(rec);
+  if (!k) return;
+  const cur = st2.decisionLedger[k] || {};
+  const activeRd = (st2.rounds || []).find(r => r.id === st2.activeRoundId);
+  const rdLabel = roundNameHint || (activeRd && activeRd.name) || "Round 1";
+  const hasAbsDec = rec.decision && rec.decision !== "pending";
+  const hasFtDec = rec.ftDecision && rec.ftDecision !== "pending";
+  if (hasAbsDec || hasFtDec || rec.notes || rec.ftNotes || rec.pdfPath || rec.zhAbstract) {
+    st2.decisionLedger[k] = {
+      ...cur,
+      decision: hasAbsDec ? rec.decision : (cur.decision || "pending"),
+      reason: hasAbsDec ? (rec.reason || "") : (cur.reason || ""),
+      notes: rec.notes || cur.notes || "",
+      ftDecision: hasFtDec ? rec.ftDecision : (cur.ftDecision || ""),
+      ftReason: hasFtDec ? (rec.ftReason || "") : (cur.ftReason || ""),
+      ftNotes: rec.ftNotes || cur.ftNotes || "",
+      pdfPath: rec.pdfPath || cur.pdfPath || "",
+      zhTitle: rec.zhTitle || cur.zhTitle || "",
+      zhAbstract: rec.zhAbstract || cur.zhAbstract || "",
+      aiDirect: rec.aiDirect || cur.aiDirect || "",
+      aiDirectReason: rec.aiDirectReason || cur.aiDirectReason || "",
+      decidedInRound: hasAbsDec ? (cur.decidedInRound || rdLabel) : (cur.decidedInRound || ""),
+      ftDecidedInRound: hasFtDec ? (cur.ftDecidedInRound || rdLabel) : (cur.ftDecidedInRound || ""),
+    };
+  }
+}
+
+function _commitSrRoundBatch(incomingRecords, roundLabel, meta = {}) {
+  const st1 = STATE.sr.s1;
+  const st2 = STATE.sr.s2;
+  // 1. Persist all existing decisions into permanent ledger first
+  (st2.papers || []).forEach(r => _syncSrDecisionLedger(r));
+  if (!Array.isArray(st2.rounds)) st2.rounds = [];
+  if (!st2.decisionLedger || typeof st2.decisionLedger !== "object") st2.decisionLedger = {};
+
+  // Archive pre-existing real search records as Round 1 before replacing with a clean new round
+  if (st2.rounds.length === 0 && st1.hasRealSearch && Array.isArray(st2.papers) && st2.papers.length > 0 && meta.cleanRound) {
+    const prevId = `round_prev_${Date.now().toString(36)}`;
+    const prevRecords = st2.papers.map(p => ({ ...p, rounds: Array.isArray(p.rounds) && p.rounds.length ? p.rounds : [prevId] }));
+    st2.rounds.push({
+      id: prevId,
+      name: "Round 1 (前輪檢索)",
+      createdAt: "前輪封存",
+      conceptLogic: st1.conceptLogic || "",
+      conceptsSnapshot: JSON.parse(JSON.stringify(st1.concepts || [])),
+      recordKeys: prevRecords.map(p => _srPaperKey(p)),
+      totalCount: prevRecords.length,
+      newCount: prevRecords.length,
+      reusedCount: 0,
+      bySource: JSON.parse(JSON.stringify(st1.bySource || {})),
+      searchTotal: Number(st1.searchTotal || prevRecords.length),
+      dedupRemoved: Number(st1.dedupRemoved || 0),
+      databases: Array.isArray(st1.openDatabases) ? st1.openDatabases.slice() : [],
+      records: prevRecords,
+    });
+  }
+
+  const rNum = st2.rounds.length + 1;
+  const rId = `round_${Date.now().toString(36)}`;
+  const rName = (roundLabel || st1.nextRoundName || `Round ${rNum}`).trim();
+  let reusedCount = 0;
+  let newCount = 0;
+  const keys = [];
+
+  (incomingRecords || []).forEach(rec => {
+    const k = _srPaperKey(rec);
+    keys.push(k);
+    if (!Array.isArray(rec.rounds)) rec.rounds = [];
+    if (!rec.rounds.includes(rId)) rec.rounds.push(rId);
+    const prev = st2.decisionLedger[k];
+    if (prev && ((prev.decision && prev.decision !== "pending") || (prev.ftDecision && prev.ftDecision !== "pending"))) {
+      reusedCount++;
+      if (!rec.decision || rec.decision === "pending") {
+        rec.decision = prev.decision;
+        rec.reason = prev.reason || "";
+        rec.inheritedFromRound = prev.decidedInRound || "前輪";
+      }
+      if (!rec.notes && prev.notes) rec.notes = prev.notes;
+      if (!rec.ftDecision && prev.ftDecision) {
+        rec.ftDecision = prev.ftDecision;
+        rec.ftReason = prev.ftReason || "";
+        rec.ftInheritedFromRound = prev.ftDecidedInRound || "前輪";
+      }
+      if (!rec.ftNotes && prev.ftNotes) rec.ftNotes = prev.ftNotes;
+      if (!rec.pdfPath && prev.pdfPath) rec.pdfPath = prev.pdfPath;
+      if (!rec.zhAbstract && prev.zhAbstract) { rec.zhTitle = prev.zhTitle; rec.zhAbstract = prev.zhAbstract; }
+      if (!rec.aiDirect && prev.aiDirect) { rec.aiDirect = prev.aiDirect; rec.aiDirectReason = prev.aiDirectReason; }
+    } else {
+      newCount++;
+      if (prev && prev.zhAbstract && !rec.zhAbstract) { rec.zhTitle = prev.zhTitle; rec.zhAbstract = prev.zhAbstract; }
+    }
+  });
+
+  const roundObj = {
+    id: rId,
+    name: rName,
+    createdAt: new Date().toLocaleString(),
+    conceptLogic: st1.conceptLogic || "",
+    conceptsSnapshot: JSON.parse(JSON.stringify(st1.concepts || [])),
+    recordKeys: keys,
+    totalCount: (incomingRecords || []).length,
+    newCount,
+    reusedCount,
+    bySource: JSON.parse(JSON.stringify(meta.bySource || {})),
+    searchTotal: Number(meta.searchTotal || (incomingRecords || []).length),
+    dedupRemoved: Number(meta.dedupRemoved || 0),
+    databases: Array.isArray(meta.databases) ? meta.databases.slice() : [],
+    records: (incomingRecords || []).map(r => ({ ...r })),
+  };
+  st2.rounds.push(roundObj);
+  st2.activeRoundId = rId;
+  st1.nextRoundName = `Round ${st2.rounds.length + 1}`;
+  return roundObj;
+}
+
+function switchSrStage2Round(roundId) {
+  const st1 = STATE.sr.s1;
+  const st2 = STATE.sr.s2;
+  const rd = (st2.rounds || []).find(r => r.id === roundId);
+  if (!rd) return;
+  // Save current decisions to ledger before switching
+  (st2.papers || []).forEach(r => _syncSrDecisionLedger(r));
+  st2.activeRoundId = rd.id;
+  if (Array.isArray(rd.records) && rd.records.length) {
+    // Re-sync latest decisions from ledger onto the restored snapshot
+    st2.papers = rd.records.map(r => {
+      const copy = { ...r };
+      const k = _srPaperKey(copy);
+      const prev = st2.decisionLedger && st2.decisionLedger[k];
+      if (prev) {
+        if (prev.decision && prev.decision !== "pending") { copy.decision = prev.decision; copy.reason = prev.reason || ""; }
+        if (prev.notes) copy.notes = prev.notes;
+        if (prev.ftDecision && prev.ftDecision !== "pending") { copy.ftDecision = prev.ftDecision; copy.ftReason = prev.ftReason || ""; }
+        if (prev.ftNotes) copy.ftNotes = prev.ftNotes;
+        if (prev.zhAbstract) { copy.zhTitle = prev.zhTitle; copy.zhAbstract = prev.zhAbstract; }
+      }
+      return copy;
+    });
+    st2.activeIdx = 0;
+    st1.bySource = JSON.parse(JSON.stringify(rd.bySource || {}));
+    st1.searchTotal = Number(rd.searchTotal || st2.papers.length);
+    st1.dedupRemoved = Number(rd.dedupRemoved || 0);
+    st1.hasRealSearch = true;
+    st1.leftTab = "dedup";
+  }
+  saveState();
+  renderSrSearchProtocol();
+  toast(`🔄 已切換至 ${rd.name}（共 ${rd.totalCount} 篇）`);
+}
+
+function selectSrRound(roundId) {
+  STATE.sr.s2.activeRoundId = roundId;
+  STATE.sr.s2.activeIdx = 0;
+  STATE.sr.s2.ftActivePos = 0;
+  saveState();
+  renderSrStage2();
+}
+
+function startNewSrRound() {
+  const st2 = STATE.sr.s2;
+  (st2.papers || []).forEach(r => _syncSrDecisionLedger(r));
+  const nextN = (st2.rounds || []).length + 1;
+  STATE.sr.s1.nextRoundName = `Round ${nextN}`;
+  STATE.sr.s1.leftTab = "query";
+  saveState();
+  goStage(2);
+  toast(`🔄 已準備開啟 Round ${nextN}：請調整概念邏輯與關鍵詞後重新檢索／匯入，既有篩選紀錄已永久保留！`);
+}
+
+function _defaultSrLogicFromCriteria(dbCriteria) {
+  const incs = dbCriteria.filter(c => c.type !== "exclude").map(c => c.id);
+  const excs = dbCriteria.filter(c => c.type === "exclude").map(c => c.id);
+  let expr = "";
+  if (incs.length === 1) expr = incs[0];
+  else if (incs.length > 1) expr = `(${incs.join(" AND ")})`;
+  if (excs.length) {
+    const excPart = excs.length === 1 ? excs[0] : `(${excs.join(" OR ")})`;
+    expr = expr ? `${expr} NOT ${excPart}` : `NOT ${excPart}`;
+  }
+  return expr;
+}
+
+function onSrCriterionDbToggle(idx, checked) {
+  const list = _ensureSrEligibilityCriteria(STATE.sr.s1);
+  if (!list[idx]) return;
+  list[idx].dbSearch = !!checked;
+  const dbList = list.filter(c => c.dbSearch);
+  STATE.sr.s1.conceptLogic = _defaultSrLogicFromCriteria(dbList);
+  saveState();
+  renderSrSearchProtocol();
+}
+
+function _srAdaptBooleanForDb(flatBool, db) {
+  const spellingPairs = {
+    dialogue: "dialog", dialog: "dialogue",
+    behaviour: "behavior", behavior: "behaviour",
+    behavioural: "behavioral", behavioral: "behavioural",
+    counselling: "counseling", counseling: "counselling",
+    modelling: "modeling", modeling: "modelling",
+    analyse: "analyze", analyze: "analyse",
+    randomised: "randomized", randomized: "randomised",
+    psychometric: "psychometrics", psychometrics: "psychometric",
+  };
+  const brandSet = new Set(["gpt", "chatgpt", "gpt-4", "gpt-3", "gpt-3.5", "gpt-4o", "claude", "gemini", "llama", "qwen", "deepseek", "bert", "roberta", "ai", "nlp"]);
+  const pluralize = (term) => {
+    const t = String(term || "").trim();
+    if (!t || t.includes("*") || /[\u4e00-\u9fff]/.test(t)) return null;
+    if (brandSet.has(t.toLowerCase())) return null;
+    if (/^[A-Z]{2,5}$/.test(t) && !t.endsWith("S")) return `${t}s`;
+    const words = t.split(/\s+/);
+    const last = words[words.length - 1];
+    const ll = last.toLowerCase();
+    if (brandSet.has(ll) || ll.length < 3) return null;
+    if (/(s|ing|ed|al|ive|ous|ic|ly|ful|less|able|ible|ary|ory)$/.test(ll)) return null;
+    if (!/^[a-zA-Z][a-zA-Z-]*$/.test(last)) return null;
+    let pl = `${last}s`;
+    if (/(ch|sh|x|z)$/.test(ll)) pl = `${last}es`;
+    else if (ll.endsWith("y") && ll.length >= 4 && !"aeiou".includes(ll[ll.length - 2])) pl = `${last.slice(0, -1)}ies`;
+    return [...words.slice(0, -1), pl].join(" ");
+  };
+  const spellVars = (term) => {
+    const out = [];
+    const words = String(term || "").trim().split(/\s+/);
+    words.forEach((w, idx) => {
+      const alt = spellingPairs[w.toLowerCase()];
+      if (alt) {
+        const cand = [...words.slice(0, idx), alt, ...words.slice(idx + 1)].join(" ");
+        if (cand.toLowerCase() !== term.toLowerCase() && !out.includes(cand)) out.push(cand);
+      }
+    });
+    return out;
+  };
+  return String(flatBool || "").replace(/"([^"]+)"/g, (full, rawInner) => {
+    const raw = String(rawInner || "").trim();
+    if (!raw) return full;
+    const clean = raw.replace(/\*+$/, "").trim();
+    if (db === "pubmed") {
+      if (raw.endsWith("*") && !raw.includes(" ")) return `${raw}[Title/Abstract]`;
+      const vars = [clean];
+      const pl = pluralize(clean);
+      if (pl && !vars.some(v => v.toLowerCase() === pl.toLowerCase())) vars.push(pl);
+      spellVars(clean).forEach(sp => { if (!vars.some(v => v.toLowerCase() === sp.toLowerCase())) vars.push(sp); });
+      const parts = vars.map(v => `"${v}"[Title/Abstract]`);
+      return parts.length === 1 ? parts[0] : `(${parts.join(" OR ")})`;
+    }
+    if (db === "openalex") {
+      const vars = [clean];
+      if (/^[A-Z]{2,5}$/.test(clean) && !brandSet.has(clean.toLowerCase()) && !clean.endsWith("S")) vars.push(`${clean}s`);
+      spellVars(clean).forEach(sp => { if (!vars.some(v => v.toLowerCase() === sp.toLowerCase())) vars.push(sp); });
+      const parts = vars.map(v => `"${v}"`);
+      return parts.length === 1 ? parts[0] : `(${parts.join(" OR ")})`;
+    }
+    if (db === "wos" || db === "psycinfo") {
+      const pl = pluralize(clean);
+      const baseTok = (pl && !clean.endsWith("y")) ? `"${clean}*"` : `"${clean}"`;
+      const vars = [baseTok];
+      if (pl && clean.endsWith("y")) vars.push(`"${pl}"`);
+      spellVars(clean).forEach(sp => { const tok = `"${sp}"`; if (!vars.some(v => v.toLowerCase() === tok.toLowerCase())) vars.push(tok); });
+      return vars.length === 1 ? vars[0] : `(${vars.join(" OR ")})`;
+    }
+    if (db === "scopus") {
+      const vars = [`"${clean}"`];
+      if (/^[A-Z]{2,5}$/.test(clean) && !brandSet.has(clean.toLowerCase()) && !clean.endsWith("S")) vars.push(`"${clean}s"`);
+      return vars.length === 1 ? vars[0] : `(${vars.join(" OR ")})`;
+    }
+    return `"${clean}"`;
+  });
+}
+
+function _buildSrQueriesClient(st) {
+  const splitTerms = (raw) => String(raw || "")
+    .split(/[,;/、，；\n]+|\s+OR\s+/i)
+    .map(s => s.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+  const criteria = _ensureSrEligibilityCriteria(st);
+  const dbCriteria = criteria.filter(c => c.dbSearch);
+  const critMap = {};
+  const critNameMap = {};
+  dbCriteria.forEach(c => {
+    const ts = splitTerms(c.keywords);
+    const expr = ts.length
+      ? "(" + ts.slice(0, 12).map(t => `"${t}"`).join(" OR ") + ")"
+      : `("${(c.text || c.id).slice(0, 40)}")`;
+    critMap[c.id.toUpperCase()] = expr;
+    critNameMap[c.id.toUpperCase()] = `[${c.id}: ${(c.text || c.id).slice(0, 24)}]`;
+  });
+
+  const validIds = new Set(dbCriteria.map(c => c.id.toUpperCase()));
+  let logicExpr = String(st.conceptLogic || "").trim();
+  const referencedIds = (logicExpr.match(/\b(?:IC|EC)\d+\b/gi) || []).map(x => x.toUpperCase());
+  if (!logicExpr || !referencedIds.length || !referencedIds.some(id => validIds.has(id))) {
+    logicExpr = _defaultSrLogicFromCriteria(dbCriteria);
+    st.conceptLogic = logicExpr;
+  }
+
+  const compiledFromCriteria = logicExpr.replace(/\b(?:IC|EC)\d+\b/gi, (tok) => critMap[tok.toUpperCase()] || tok);
+  const readableLogic = logicExpr.replace(/\b(?:IC|EC)\d+\b/gi, (tok) => critNameMap[tok.toUpperCase()] || tok);
+  const master = (st.customQuery && st.customQuery.trim())
+    ? st.customQuery.trim()
+    : (compiledFromCriteria || '("psychology" OR "mental health") AND ("intervention" OR "assessment")');
+  const flat = master.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join(" ");
+  const pubmed = _srAdaptBooleanForDb(flat, "pubmed");
+  const openalex = _srAdaptBooleanForDb(flat, "openalex");
+  const wosInner = _srAdaptBooleanForDb(flat, "wos");
+  const psycinfoInner = _srAdaptBooleanForDb(flat, "psycinfo");
+  const scopusInner = _srAdaptBooleanForDb(flat, "scopus");
+  return {
+    master,
+    readableLogic,
+    pubmed,
+    openalex: `title_and_abstract.search: ${openalex}`,
+    wos: `TS=(${wosInner})`,
+    psycinfo: `TI(${psycinfoInner}) OR AB(${psycinfoInner})`,
+    scopus: `TITLE-ABS-KEY(${scopusInner})`,
+    cnki: `SU=(${flat})`,
+  };
+}
+
 function renderSrSearchProtocol() {
   const st = STATE.sr.s1;
   const left = document.getElementById("stageLeft");
   const right = document.getElementById("stageRight");
   const lockedH = (STATE.stage1.hypotheses || []).filter(h => h.locked);
-  const boolQuery = `("multimodal large language model*" OR "MLLM" OR "vision-language model*")\nAND ("emotion*" OR "affect*" OR "mental health" OR "psychological assessment")\nAND ("video" OR "audio" OR "physiological" OR "speech")\nAND ("accuracy" OR "F1" OR "AUROC" OR "kappa" OR "validity")`;
+  const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const queries = _buildSrQueriesClient(st);
+  const qTab = st.querySyntaxTab || "master";
+  const activeQueryText = queries[qTab] || queries.master;
+  const openDbs = Array.isArray(st.openDatabases) ? st.openDatabases : ["pubmed", "openalex", "central_lib"];
+  const bySource = st.bySource || {};
+  const records = Array.isArray(STATE.sr.s2 && STATE.sr.s2.papers) ? STATE.sr.s2.papers : [];
+  const hasRealRecords = Boolean(st.hasRealSearch);
+  const totalRaw = hasRealRecords ? Number(st.searchTotal || records.length) : records.length;
+  const dedupRemoved = hasRealRecords ? Number(st.dedupRemoved || 0) : 0;
+  const uniqueCount = records.length;
+  const absCount = records.filter(r => String(r.abstract || r.abs || "").trim().length > 20).length;
 
   left.innerHTML = `
     <div class="card-title">
-      <span>🔎 綜述階段 2 預覽 · 檢索策略與 PROSPERO 方案</span>
-      <span class="status-pill pill-teal">已選 ${st.databases.length} 個資料庫</span>
+      <span>🔎 綜述階段 2 預覽 · 檢索策略、外部摘要匯入與去重</span>
+      <span class="status-pill ${hasRealRecords ? "pill-done" : "pill-teal"}">${hasRealRecords ? `已收錄 ${uniqueCount} 篇（含摘要 ${absCount}）` : "尚未執行檢索／匯入"}</span>
     </div>
     <div class="sub-tabs">
-      <button class="sub-tab ${st.leftTab === "query" ? "active" : ""}" onclick="STATE.sr.s1.leftTab='query';saveState();renderSrSearchProtocol();">布林檢索式預覽</button>
+      <button class="sub-tab ${st.leftTab === "query" ? "active" : ""}" onclick="STATE.sr.s1.leftTab='query';saveState();renderSrSearchProtocol();">布林檢索式與各庫語法</button>
       <button class="sub-tab ${st.leftTab === "protocol" ? "active" : ""}" onclick="STATE.sr.s1.leftTab='protocol';saveState();renderSrSearchProtocol();">PROSPERO / OSF 方案</button>
-      <button class="sub-tab ${st.leftTab === "dedup" ? "active" : ""}" onclick="STATE.sr.s1.leftTab='dedup';saveState();renderSrSearchProtocol();">初檢與去重統計</button>
+      <button class="sub-tab ${st.leftTab === "dedup" ? "active" : ""}" onclick="STATE.sr.s1.leftTab='dedup';saveState();renderSrSearchProtocol();">初檢・上傳與去重統計 (${uniqueCount})</button>
     </div>
     ${st.leftTab === "query" ? `
-      <div class="preview-box" style="background:#0f172a;color:#e2e8f0;font-family:Consolas,monospace;font-size:13px;white-space:pre-wrap;">${boolQuery}</div>
+      <div class="chip-row" style="margin-bottom:8px;">
+        ${[
+          ["master", "主布林式"],
+          ["pubmed", "PubMed"],
+          ["openalex", "OpenAlex"],
+          ["wos", "Web of Science"],
+          ["psycinfo", "PsycINFO"],
+          ["scopus", "Scopus"],
+          ["cnki", "CNKI 知網"],
+        ].map(([k, lbl]) => `<button class="chip-btn ${qTab === k ? "on" : ""}" onclick="STATE.sr.s1.querySyntaxTab='${k}';saveState();renderSrSearchProtocol();">${lbl}</button>`).join("")}
+        <button class="btn btn-outline btn-sm" style="margin-left:auto;padding:2px 9px;font-size:11.6px;" onclick="copySrActiveQuery()">📋 複製此檢索式</button>
+      </div>
+      <div class="preview-box" style="background:#0f172a;color:#e2e8f0;font-family:Consolas,monospace;font-size:12.6px;white-space:pre-wrap;line-height:1.55;">${esc(activeQueryText)}</div>
       <div class="q-help" style="margin-top:10px;border-left-color:#0d9488;">
-        <b>自動語法適配：</b>系統會自動將此主檢索式轉譯為 PubMed (MeSH)、Web of Science (TS=)、PsycINFO、Scopus 與 CNKI 知網專業檢索語法。
+        <b>使用說明：</b>右側「區塊 D」可直接免費線上檢索 <b>PubMed / OpenAlex / Crossref / 本機文獻庫</b>；受校園 IP 保護的 <b>WoS / PsycINFO / Scopus / CNKI</b> 請複製上方對應語法至官網檢索並匯出 <code>.ris / .bib / .csv / .xlsx</code>，再於右側「區塊 E」批次上傳合併去重。
       </div>
     ` : st.leftTab === "protocol" ? `
       <div class="preview-box" style="font-size:13.2px;line-height:1.65;">
         <b>PRISMA-P / PROSPERO Pre-Registration Draft</b><br/>
-        • <b>承接階段 1 鎖定假設：</b>${lockedH.length ? lockedH.map(h => h.id).join(", ") : "尚未鎖定（可回階段 1 補鎖定）"}<br/>
-        • <b>Framework:</b> ${st.framework}<br/>
-        • <b>P (Population):</b> ${st.P}<br/>
-        • <b>I (Intervention/Exposure):</b> ${st.I}<br/>
-        • <b>C (Comparator):</b> ${st.C}<br/>
-        • <b>O (Outcomes):</b> ${st.O}<br/>
+        • <b>承接階段 1 鎖定假設：</b>${lockedH.length ? lockedH.map(h => esc(h.id)).join(", ") : "尚未鎖定（可回階段 1 補鎖定）"}<br/>
+        • <b>Framework:</b> ${esc(st.framework)}<br/>
+        • <b>P (Population):</b> ${esc(st.P)}<br/>
+        • <b>I (Intervention/Exposure):</b> ${esc(st.I)}<br/>
+        • <b>C (Comparator):</b> ${esc(st.C)}<br/>
+        • <b>O (Outcomes):</b> ${esc(st.O)}<br/>
         • <b>Status:</b> ${st.prosperoDone ? '<span class="status-pill pill-done">✓ 已產出 PROSPERO 註冊表與 OSF 協議</span>' : '<span class="status-pill pill-gray">草稿中</span>'}
+        <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <b>PRISMA 納入／排除標準與執行層級對照表（可直接寫入論文 Method 章節）</b>
+          <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="copySrEligibilityMarkdown()">📋 複製論文 Markdown 表</button>
+        </div>
+        <table class="data-table" style="margin-top:6px;font-size:11.8px;">
+          <thead><tr><th>編號</th><th>類型</th><th>標準內容</th><th style="text-align:center;">🔍 資料庫檢索</th><th style="text-align:center;">👁️ 摘要篩選</th><th style="text-align:center;">📄 全文篩選</th></tr></thead>
+          <tbody>
+            ${_ensureSrEligibilityCriteria(st).map(c => `
+              <tr>
+                <td><b>${esc(c.id)}</b></td>
+                <td><span class="status-pill ${c.type === "include" ? "pill-done" : "pill-todo"}" style="font-size:10.6px;">${c.type === "include" ? "納入" : "排除"}</span></td>
+                <td>${esc(c.text || "（未填寫）")}</td>
+                <td style="text-align:center;font-weight:800;color:${c.dbSearch ? "#2563eb" : "#cbd5e1"};">${c.dbSearch ? "✓" : "—"}</td>
+                <td style="text-align:center;font-weight:800;color:${c.abstractScreen ? "#0f766e" : "#cbd5e1"};">${c.abstractScreen ? "✓" : "—"}</td>
+                <td style="text-align:center;font-weight:800;color:${c.fullTextScreen ? "#7c3aed" : "#cbd5e1"};">${c.fullTextScreen ? "✓" : "—"}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
       </div>
     ` : `
       <table class="data-table">
-        <thead><tr><th>步驟</th><th>筆數</th><th>說明</th></tr></thead>
+        <thead><tr><th>來源 / 步驟</th><th>筆數</th><th>說明</th></tr></thead>
         <tbody>
-          <tr><td>跨資料庫初檢總筆數</td><td><b>${st.searchTotal}</b></td><td>涵蓋 ${st.databases.length} 個資料庫</td></tr>
-          <tr><td>DOI / SHA-256 自動去重移除</td><td style="color:#dc2626;">-${st.dedupRemoved}</td><td>純 Python 零 LLM 去重</td></tr>
-          <tr><td><b>進入階段 3 雙盲初篩筆數</b></td><td><b style="color:#059669;">${st.searchTotal - st.dedupRemoved}</b></td><td>已同步至中央文獻庫索引</td></tr>
+          ${Object.entries(bySource).map(([src, cnt]) => `<tr><td>${esc(src)}</td><td><b>${cnt}</b></td><td>真實檢索或上傳匯入</td></tr>`).join("")}
+          <tr><td>跨庫合併原始總筆數</td><td><b>${totalRaw}</b></td><td>含線上 API 檢索 ＋ 外部上傳檔案</td></tr>
+          <tr><td>DOI / 標準化標題自動去重移除</td><td style="color:#dc2626;">-${dedupRemoved}</td><td>純 Python 零 LLM 確定性去重</td></tr>
+          <tr><td><b>進入階段 3 雙盲初篩筆數</b></td><td><b style="color:#059669;">${uniqueCount}</b></td><td>其中 <b>${absCount}</b> 篇含完整摘要</td></tr>
         </tbody>
-      </table>`}`;
+      </table>
+      ${records.length ? `
+        <div style="margin-top:10px;max-height:280px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;">
+          <table class="data-table" style="margin:0;font-size:12px;">
+            <thead><tr><th>ID</th><th>年份</th><th>篇名</th><th>來源</th><th>摘要</th></tr></thead>
+            <tbody>
+              ${records.slice(0, 60).map(r => `
+                <tr>
+                  <td><code>${esc(r.id)}</code></td>
+                  <td>${esc(r.year || "-")}</td>
+                  <td>${esc(String(r.title || "").slice(0, 95))}${String(r.title || "").length > 95 ? "…" : ""}</td>
+                  <td><span class="status-pill pill-gray" style="font-size:10.8px;">${esc(r.source || "Demo")}</span></td>
+                  <td>${String(r.abstract || r.abs || "").trim().length > 20 ? '<span style="color:#059669;font-weight:700;">✓ 有</span>' : '<span style="color:#d97706;">缺摘要</span>'}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+          ${records.length > 60 ? `<div style="padding:6px 10px;font-size:11.6px;color:#64748b;">僅預覽前 60 筆，完整 ${records.length} 筆已同步至「階段 3 雙盲篩選」。</div>` : ""}
+        </div>` : ""}`}`;
 
   right.innerHTML = `
     <div class="card-title">
-      <span>📋 綜述階段 2 · 系統性檢索與 PROSPERO 方案設定</span>
+      <span>📋 綜述階段 2 · 系統性檢索、外部摘要上傳與去重</span>
       <span class="status-pill pill-warn">PRISMA 2020 標準</span>
     </div>
     ${lockedH.length ? `
       <div class="sec-box emo-bar" style="padding:8px 12px;">
         <div style="font-size:12.4px;font-weight:800;color:#0f766e;margin-bottom:3px;">🔗 已自動承接階段 1（共用模組）鎖定之研究假設：</div>
-        <div style="font-size:12.2px;color:#1e293b;">${lockedH.map(h => `<b>${h.id}：</b>${h.text}`).join("<br/>")}</div>
+        <div style="font-size:12.2px;color:#1e293b;">${lockedH.map(h => `<b>${esc(h.id)}：</b>${esc(h.text)}`).join("<br/>")}</div>
       </div>` : ""}
-    <div class="sec-box core-bar">
-      <div class="sec-banner" style="color:#1e40af;"><span>區塊 A · 研究架構（PICO / SPIDER / PECO）</span>${renderCostPill("sr_s1_pico")}</div>
-      <div class="chip-row" style="margin-bottom:9px;">
-        ${["PICO", "SPIDER", "PECO"].map(f => `<button class="chip-btn ${st.framework === f ? "on" : ""}" onclick="STATE.sr.s1.framework='${f}';saveState();renderSrSearchProtocol();">${f} 架構</button>`).join("")}
-      </div>
-      <div class="field-row">
-        <div><label class="field-label">P · 研究對象 (Population)</label><input type="text" value="${st.P}" onchange="STATE.sr.s1.P=this.value;saveState();renderSrSearchProtocol();" /></div>
-        <div><label class="field-label">I · 干預／AI 方法 (Intervention)</label><input type="text" value="${st.I}" onchange="STATE.sr.s1.I=this.value;saveState();renderSrSearchProtocol();" /></div>
-      </div>
-      <div class="field-row">
-        <div><label class="field-label">C · 對照組 (Comparator)</label><input type="text" value="${st.C}" onchange="STATE.sr.s1.C=this.value;saveState();renderSrSearchProtocol();" /></div>
-        <div><label class="field-label">O · 結果指標 (Outcomes)</label><input type="text" value="${st.O}" onchange="STATE.sr.s1.O=this.value;saveState();renderSrSearchProtocol();" /></div>
+    <div class="sec-box" style="border-left:4px solid #0d9488;background:#f0fdfa;">
+      <div class="sec-banner" style="color:#0f766e;"><span>區塊 A · ⚖ 研究納入與排除標準（勾選「🔍 資料庫檢索」即自動帶入區塊 B）</span><button class="btn btn-outline btn-sm" style="padding:1px 8px;font-size:11px;" onclick="copySrEligibilityMarkdown()">📋 複製論文對照表</button></div>
+      <div class="q-help" style="margin-bottom:8px;">在此統一撰寫本研究的納入與排除標準並勾選<strong>把關層級</strong>：勾選「🔍 資料庫檢索」的項目會自動帶入下方區塊 B 撰寫關鍵詞；不易轉為關鍵詞的（如「必須為實證研究」）僅勾選「👁️ 摘要人工篩選」或「📄 全文篩選」即可。</div>
+      ${_ensureSrEligibilityCriteria(st).map((c, ci) => `
+        <div style="background:#fff;border:1px solid ${c.type === "include" ? "#a7f3d0" : "#fecaca"};border-radius:8px;padding:7px 9px;margin-bottom:6px;">
+          <div style="display:flex;gap:6px;align-items:center;margin-bottom:5px;">
+            <span class="status-pill ${c.type === "include" ? "pill-done" : "pill-todo"}" style="font-size:11px;min-width:56px;justify-content:center;">${esc(c.id)} ${c.type === "include" ? "納入" : "排除"}</span>
+            <input type="text" value="${esc(c.text)}" placeholder="輸入具體納入或排除標準..." style="flex:1;font-size:12px;padding:4px 7px;" onchange="STATE.sr.s1.eligibilityCriteria[${ci}].text=this.value;saveState();renderSrSearchProtocol();" />
+            <button title="刪除此標準" onclick="removeSrCriterion(${ci})" style="border:none;background:#fee2e2;color:#b91c1c;border-radius:6px;width:24px;height:24px;cursor:pointer;font-weight:800;">×</button>
+          </div>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:11.4px;color:#334155;">
+            <span style="font-weight:700;color:#64748b;">把關層級：</span>
+            <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;color:${c.dbSearch ? "#1d4ed8" : "#64748b"};font-weight:${c.dbSearch ? "700" : "400"};">
+              <input type="checkbox" ${c.dbSearch ? "checked" : ""} onchange="onSrCriterionDbToggle(${ci}, this.checked)" /> 🔍 資料庫檢索
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;color:${c.abstractScreen ? "#0f766e" : "#64748b"};font-weight:${c.abstractScreen ? "700" : "400"};">
+              <input type="checkbox" ${c.abstractScreen ? "checked" : ""} onchange="STATE.sr.s1.eligibilityCriteria[${ci}].abstractScreen=this.checked;saveState();renderSrSearchProtocol();" /> 👁️ 摘要人工篩選
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;color:${c.fullTextScreen ? "#7c3aed" : "#64748b"};font-weight:${c.fullTextScreen ? "700" : "400"};">
+              <input type="checkbox" ${c.fullTextScreen ? "checked" : ""} onchange="STATE.sr.s1.eligibilityCriteria[${ci}].fullTextScreen=this.checked;saveState();renderSrSearchProtocol();" /> 📄 全文篩選
+            </label>
+          </div>
+        </div>`).join("")}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-teal btn-sm" style="font-size:11.4px;padding:3px 10px;" onclick="addSrCriterion('include')">＋ 新增納入標準 (IC)</button>
+        <button class="btn btn-rose btn-sm" style="font-size:11.4px;padding:3px 10px;" onclick="addSrCriterion('exclude')">＋ 新增排除標準 (EC)</button>
       </div>
     </div>
+
+    <div class="sec-box core-bar">
+      <div class="sec-banner" style="color:#1e40af;"><span>區塊 B · 🔎 檢索關鍵詞與布林邏輯（自動代入區塊 A 勾選「🔍 資料庫檢索」之標準）</span>${renderCostPill("sr_s1_pico")}</div>
+      ${(() => {
+        const allCrit = _ensureSrEligibilityCriteria(st);
+        const dbItems = allCrit.map((c, idx) => ({ c, idx })).filter(x => x.c.dbSearch);
+        if (!dbItems.length) {
+          return `<div class="q-help" style="margin-bottom:6px;">目前區塊 A 尚未勾選任何「🔍 資料庫檢索」標準。請於上方區塊 A 勾選至少一項標準，即可自動帶入此處設定關鍵詞與括號邏輯。</div>`;
+        }
+        return `
+          <div style="font-size:11.8px;font-weight:700;color:#1e3a8a;margin-bottom:6px;">已自動帶入 ${dbItems.length} 項資料庫檢索標準（只需填寫自然原形關鍵詞，無須手動加複數 <code>-s</code>、引號或 <code>*</code>，系統會自動依各資料庫特性轉譯）：</div>
+          ${dbItems.map(({ c, idx }) => `
+            <div style="display:grid;grid-template-columns:60px 1fr 1.6fr;gap:6px;align-items:center;margin-bottom:6px;">
+              <span class="status-pill ${c.type === "include" ? "pill-done" : "pill-todo"}" style="justify-content:center;font-weight:800;font-size:11px;">${esc(c.id)}</span>
+              <div style="font-size:11.8px;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:5px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(c.text)}">${esc(c.text || "（請於區塊 A 填寫標準）")}</div>
+              <input type="text" value="${esc(c.keywords || "")}" placeholder="填入中英文同義關鍵詞（逗號分隔，如：LLM, ChatGPT, GPT-4）" style="font-size:12px;padding:4px 7px;" onchange="STATE.sr.s1.eligibilityCriteria[${idx}].keywords=this.value;saveState();renderSrSearchProtocol();" />
+            </div>`).join("")}
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin:6px 0;">
+            <span style="font-size:11.2px;color:#64748b;">快捷插入邏輯符號：</span>
+            ${[...dbItems.map(x => x.c.id), "(", ")", "AND", "OR", "NOT"].map(tok => `<button class="chip-btn" style="padding:1px 7px;font-size:11px;" onclick="appendSrLogicToken('${tok}')">${tok}</button>`).join("")}
+            <button class="btn btn-outline btn-sm" style="margin-left:auto;padding:1px 7px;font-size:10.8px;" onclick="STATE.sr.s1.conceptLogic=_defaultSrLogicFromCriteria(_ensureSrEligibilityCriteria(STATE.sr.s1).filter(x=>x.dbSearch));saveState();renderSrSearchProtocol();">↺ 重設預設邏輯</button>
+          </div>
+          <div style="margin-bottom:6px;">
+            <label class="field-label" style="margin-bottom:3px;">布林邏輯式（允許自由加括號，如 <code>(IC1 AND IC2) NOT EC1</code>）：</label>
+            <input id="srConceptLogicInput" type="text" value="${esc(st.conceptLogic || "")}" style="width:100%;font-family:Consolas,monospace;font-size:12.6px;font-weight:700;padding:5px 9px;" onchange="STATE.sr.s1.conceptLogic=this.value;saveState();renderSrSearchProtocol();" />
+            <div style="font-size:11.4px;color:#0f766e;margin-top:3px;">邏輯語意預覽：<code>${esc(queries.readableLogic || "")}</code></div>
+          </div>`;
+      })()}
+      <details style="margin-top:4px;font-size:11.8px;">
+        <summary style="cursor:pointer;font-weight:700;color:#475569;">進階：PICO / SPIDER 註冊欄位與手動覆寫最終布林式（選填）</summary>
+        <div class="chip-row" style="margin:6px 0;">
+          ${["PICO", "SPIDER", "PECO"].map(f => `<button class="chip-btn ${st.framework === f ? "on" : ""}" onclick="STATE.sr.s1.framework='${f}';saveState();renderSrSearchProtocol();">${f} 架構</button>`).join("")}
+        </div>
+        <div class="field-row">
+          <div><label class="field-label">P · 研究對象</label><input type="text" value="${esc(st.P)}" onchange="STATE.sr.s1.P=this.value;saveState();" /></div>
+          <div><label class="field-label">I · 干預／方法</label><input type="text" value="${esc(st.I)}" onchange="STATE.sr.s1.I=this.value;saveState();" /></div>
+        </div>
+        <div class="field-row">
+          <div><label class="field-label">C · 對照組</label><input type="text" value="${esc(st.C)}" onchange="STATE.sr.s1.C=this.value;saveState();" /></div>
+          <div><label class="field-label">O · 結果指標</label><input type="text" value="${esc(st.O)}" onchange="STATE.sr.s1.O=this.value;saveState();" /></div>
+        </div>
+        <div style="margin-top:6px;">
+          <label class="field-label">手動覆寫最終布林式（留空則自動由上方區塊 B 生成）</label>
+          <textarea rows="2" style="width:100%;font-family:Consolas,monospace;font-size:11.8px;" onchange="STATE.sr.s1.customQuery=this.value;saveState();renderSrSearchProtocol();">${esc(st.customQuery || "")}</textarea>
+        </div>
+      </details>
+    </div>
+
+    <div class="sec-box" style="border-left:4px solid #7c3aed;background:#f5f3ff;padding:10px 12px;">
+      <div class="sec-banner" style="color:#5b21b6;"><span>區塊 C · 🔄 檢索迭代輪次管理（Round / Batch，跨輪次永久保留已篩決策）</span><span class="status-pill pill-part">共 ${(STATE.sr.s2.rounds || []).length || 1} 輪</span></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+        <input id="srNextRoundName" type="text" value="${esc(st.nextRoundName || `Round ${(STATE.sr.s2.rounds || []).length + 1}`)}" placeholder="本輪名稱（如：Round 2 · 聚焦對話式測評）" style="flex:1;min-width:180px;font-size:12px;padding:4px 8px;" onchange="STATE.sr.s1.nextRoundName=this.value;saveState();" />
+        <span style="font-size:11.2px;color:#5b21b6;">檢索或上傳時自動存為新 Round，已篩選文獻自動沿用舊判定！</span>
+      </div>
+      ${(STATE.sr.s2.rounds && STATE.sr.s2.rounds.length) ? `
+      <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+        <span style="font-size:11px;color:#64748b;">點擊切換輪次：</span>
+        ${STATE.sr.s2.rounds.map(rd => `<button class="chip-btn ${STATE.sr.s2.activeRoundId === rd.id ? "on" : ""}" style="font-size:11px;padding:2px 8px;" onclick="switchSrStage2Round('${esc(rd.id)}')" title="邏輯：${esc(rd.conceptLogic || "")} · 時間：${esc(rd.createdAt || "")}">${esc(rd.name)} (${rd.totalCount}篇 · 新${rd.newCount}/沿用${rd.reusedCount})</button>`).join("")}
+      </div>` : ""}
+    </div>
+
     <div class="sec-box emo-bar">
-      <div class="sec-banner" style="color:#0f766e;"><span>區塊 B · 學術資料庫與一鍵初檢去重</span>${renderCostPill("sr_s1_search")}</div>
-      <div class="chip-row" style="margin-bottom:10px;">
+      <div class="sec-banner" style="color:#0f766e;"><span>區塊 D · 免費公開資料庫一鍵線上檢索（真實 API）</span>${renderCostPill("sr_s1_search")}</div>
+      <div class="chip-row" style="margin-bottom:8px;">
         ${[
-          ["psycinfo", "PsycINFO"], ["wos", "Web of Science"], ["pubmed", "PubMed"],
-          ["scopus", "Scopus"], ["openalex", "OpenAlex OA"], ["central_lib", "📁 中央文獻庫"], ["cnki", "🇨🇳 CNKI 知網"],
-        ].map(([k, lbl]) => `<button class="chip-btn ${st.databases.includes(k) ? "on-teal" : ""}" onclick="toggleArr(STATE.sr.s1.databases,'${k}');renderSrSearchProtocol();">${lbl}</button>`).join("")}
+          ["pubmed", "PubMed (NCBI API)"],
+          ["openalex", "OpenAlex OA (2.5億+)"],
+          ["crossref", "Crossref API"],
+          ["central_lib", "📁 本機中央文獻庫"],
+        ].map(([k, lbl]) => `<button class="chip-btn ${openDbs.includes(k) ? "on-teal" : ""}" onclick="toggleSrOpenDb('${k}')">${lbl}</button>`).join("")}
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-teal btn-sm" onclick="STATE.sr.s1.leftTab='dedup';saveState();renderSrSearchProtocol();toast('🔎 已完成跨庫檢索與純 Python 去重！')">🔎 執行跨庫檢索與去重</button>
+      <label style="display:flex;align-items:center;gap:6px;font-size:11.8px;color:#0f766e;margin-bottom:8px;cursor:pointer;">
+        <input type="checkbox" ${st.searchNewRoundClean !== false ? "checked" : ""} onchange="STATE.sr.s1.searchNewRoundClean=this.checked;saveState();renderSrSearchProtocol();" />
+        <span><b>本輪獨立檢索（預設）</b>：僅保留本輪勾選的資料庫，不混入前輪舊庫（前輪已篩決策仍會永久保留並自動沿用）</span>
+      </label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <label style="font-size:12.2px;color:#334155;display:inline-flex;align-items:center;gap:5px;">每庫上限：
+          <input type="number" min="1" max="5000" step="50" value="${Number(st.maxPerDb || 200)}" style="width:82px;padding:3px 7px;border-radius:6px;border:1px solid #cbd5e1;font-weight:700;" onchange="const v=Math.max(1,Math.min(5000,parseInt(this.value,10)||200));this.value=v;STATE.sr.s1.maxPerDb=v;saveState();" />
+          <span>篇（1–5000，自動分頁）</span>
+        </label>
+        <button class="btn btn-teal btn-sm" onclick="runSrRealSearch()">🔎 執行公開庫真實檢索與去重</button>
         <button class="btn btn-primary btn-sm" onclick="STATE.sr.s1.prosperoDone=true;STATE.sr.s1.leftTab='protocol';saveState();renderSrSearchProtocol();toast('📋 已產出 PROSPERO / OSF 系統性綜述註冊方案！')">📋 產出 PROSPERO 註冊方案</button>
-      </div>
-    </div>
-    ${stageNavFooter(2)}`;
-}
-
-function renderSrStage2() {
-  const st = STATE.sr.s2;
-  const p = st.papers[st.activeIdx];
-  const left = document.getElementById("stageLeft");
-  const right = document.getElementById("stageRight");
-
-  const nInc = st.papers.filter(x => x.decision === "include").length;
-  const nExc = st.papers.filter(x => x.decision === "exclude").length;
-  const nMay = st.papers.filter(x => x.decision === "maybe").length;
-
-  left.innerHTML = `
-    <div class="card-title">
-      <span>⚖ 綜述階段 2 預覽 · 雙盲文獻篩選卡（繼承 73c63a99 標註手感）</span>
-      <span class="status-pill pill-part">第 ${st.activeIdx + 1} / ${st.papers.length} 篇</span>
-    </div>
-
-    <div class="sec-box core-bar">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <span class="status-pill pill-gray">${p.id} · ${p.authors} (${p.year})</span>
-        <span class="status-pill ${p.decision === "include" ? "pill-done" : p.decision === "exclude" ? "pill-todo" : "pill-warn"}">
-          ${p.decision === "include" ? "✓ 已納入" : p.decision === "exclude" ? "✕ 已排除" : "? 待仲裁"}
-        </span>
-      </div>
-      <div style="font-size:15.5px;font-weight:800;color:#0f172a;margin-bottom:6px;">${p.title}</div>
-      <div style="font-size:13.5px;color:#334155;background:#fff;padding:10px 12px;border-radius:8px;border:1px solid #cbd5e1;line-height:1.58;">${p.abs}</div>
-      <div style="display:flex;gap:8px;margin-top:9px;flex-wrap:wrap;font-size:12.6px;">
-        <span class="status-pill ${p.aiA === "include" ? "pill-done" : "pill-todo"}">AI 評委 A：${p.aiA === "include" ? "建議納入" : "建議排除"}</span>
-        <span class="status-pill ${p.aiB === "include" ? "pill-done" : p.aiB === "exclude" ? "pill-todo" : "pill-warn"}">AI 評委 B：${p.aiB === "include" ? "建議納入" : p.aiB === "exclude" ? "建議排除" : "不確定（分歧）"}</span>
-      </div>
-    </div>
-
-    <div class="preview-box" style="background:#fff;text-align:center;">
-      <div style="font-size:13px;font-weight:800;color:#1e293b;margin-bottom:4px;">PRISMA 2020 即時篩選進度流（隨你的點選即時跳動）</div>
-      <svg viewBox="0 0 580 120" style="width:100%;height:auto;">
-        <rect x="8" y="32" width="118" height="54" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
-        <text x="67" y="55" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1e40af">初檢去重後</text>
-        <text x="67" y="74" text-anchor="middle" font-size="12" font-weight="700" fill="#334155">n = 1,374</text>
-        <line x1="126" y1="59" x2="156" y2="59" stroke="#475569" stroke-width="1.8"/>
-        <rect x="156" y="32" width="122" height="54" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.8"/>
-        <text x="217" y="55" text-anchor="middle" font-size="11.5" font-weight="800" fill="#b91c1c">本批已排除</text>
-        <text x="217" y="74" text-anchor="middle" font-size="12" font-weight="800" fill="#dc2626">n = ${nExc}</text>
-        <line x1="278" y1="59" x2="308" y2="59" stroke="#475569" stroke-width="1.8"/>
-        <rect x="308" y="32" width="116" height="54" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
-        <text x="366" y="55" text-anchor="middle" font-size="11.5" font-weight="800" fill="#b45309">待仲裁分歧</text>
-        <text x="366" y="74" text-anchor="middle" font-size="12" font-weight="800" fill="#d97706">n = ${nMay}</text>
-        <line x1="424" y1="59" x2="454" y2="59" stroke="#475569" stroke-width="1.8"/>
-        <rect x="454" y="32" width="118" height="54" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
-        <text x="513" y="55" text-anchor="middle" font-size="11.5" font-weight="800" fill="#047857">納入全文萃取</text>
-        <text x="513" y="74" text-anchor="middle" font-size="13" font-weight="800" fill="#059669">n = ${nInc}</text>
-      </svg>
-    </div>`;
-
-  right.innerHTML = `
-    <div class="card-title">
-      <span>🎯 雙盲篩選判定與人機仲裁面板</span>
-      <span class="status-pill pill-done">評委間信度 κ = .86</span>
-    </div>
-
-    <div class="sec-box emo-bar">
-      <div class="sec-banner" style="color:#0f766e;"><span>區塊 A · 單篇快速判定（仿 blind_coding_app 大按鈕）</span>${renderCostPill("sr_s2_manual")}</div>
-      <div class="opt-grid-3" style="margin-bottom:10px;">
-        <button class="opt-btn ${p.decision === "include" ? "active-green" : ""}" onclick="setSrDecision('include','')"><span class="t">✓ 納入 (Include)</span><span class="d">符合 PICO 納入標準</span></button>
-        <button class="opt-btn ${p.decision === "maybe" ? "active-amber" : ""}" onclick="setSrDecision('maybe','')"><span class="t">? 待定 (Maybe)</span><span class="d">保留至雙人仲裁</span></button>
-        <button class="opt-btn ${p.decision === "exclude" ? "active-amber" : ""}" style="${p.decision === "exclude" ? "border-color:#dc2626;background:#fef2f2;" : ""}" onclick="setSrDecision('exclude','非目標模態（純文本）')"><span class="t">✕ 排除 (Exclude)</span><span class="d">須記錄排除原因</span></button>
-      </div>
-      <label class="field-label">排除原因標籤（排除時自動計入 PRISMA 理由統計）：</label>
-      <div class="chip-row">
-        ${["非目標族群", "非目標模態（純文本）", "無實證數據", "無對照組", "重複樣本"].map(r => `<button class="chip-btn ${p.reason === r ? "on" : ""}" onclick="setSrDecision('exclude','${r}')">${r}</button>`).join("")}
-      </div>
-      <div style="display:flex;justify-content:space-between;margin-top:12px;">
-        <button class="btn btn-outline btn-sm" onclick="STATE.sr.s2.activeIdx=Math.max(0,STATE.sr.s2.activeIdx-1);renderSrStage2();">← 上一篇</button>
-        <button class="btn btn-primary btn-sm" onclick="STATE.sr.s2.activeIdx=(STATE.sr.s2.activeIdx+1)%STATE.sr.s2.papers.length;renderSrStage2();">下一篇 →</button>
       </div>
     </div>
 
     <div class="sec-box prag-bar">
-      <div class="sec-banner" style="color:#5b21b6;"><span>區塊 B · AI 雙模型獨立初篩 ＋ 衝突清單匯出</span>${renderCostPill("sr_s2_ai")}</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-purple btn-sm" onclick="toast('🤖 已由兩個獨立模型完成摘要雙盲初篩：一致率 94%，1 篇分歧已標記為待仲裁！')">🤖 啟動 AI 雙評初篩</button>
-        <button class="btn btn-outline btn-sm" onclick="STATE.sr.s2.activeIdx=3;renderSrStage2();toast('已跳至分歧文獻 SR004')">⚡ 跳到分歧文獻 (1)</button>
-        <button class="btn btn-success btn-sm" onclick="toast('💾 已匯出 PRISMA 篩選記錄與排除理由 CSV')">💾 匯出篩選紀錄 CSV</button>
+      <div class="sec-banner" style="color:#5b21b6;"><span>區塊 E · 匯入外部資料庫摘要（WoS / PsycINFO / Scopus / CNKI / EndNote / Zotero）</span></div>
+      <div style="font-size:12.2px;color:#334155;margin-bottom:8px;line-height:1.5;">
+        支援多檔批次上傳並自動與線上檢索結果合併去重：<code>.ris</code>（WoS / PsycINFO / Scopus / CNKI / EndNote / Zotero）、<code>.nbib</code>（PubMed）、<code>.bib</code>（BibTeX）、<code>.csv / .tsv / .xlsx</code>（含 Title 與 Abstract 欄位）。
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+        <label class="btn btn-purple btn-sm" style="cursor:pointer;margin:0;">
+          📤 上傳資料庫匯出檔（可多選）
+          <input type="file" multiple accept=".ris,.bib,.bibtex,.nbib,.medline,.txt,.csv,.tsv,.xlsx" style="display:none;" onchange="uploadSrCitationFiles(event)" />
+        </label>
+        <button class="btn btn-outline btn-sm" onclick="clearSrRecords()">🗑 清空目前清單重來</button>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input id="srLocalImportPath" type="text" placeholder="或直接貼上本機書目檔路徑（如 C:\\Downloads\\wos_export.ris）..." style="flex:1;font-size:12.2px;" />
+        <button class="btn btn-outline btn-sm" onclick="importSrLocalPath()">📥 匯入本機檔</button>
       </div>
     </div>
     ${stageNavFooter(2)}`;
 }
+
+function toggleSrOpenDb(dbKey) {
+  if (!Array.isArray(STATE.sr.s1.openDatabases)) STATE.sr.s1.openDatabases = ["pubmed", "openalex", "central_lib"];
+  toggleArr(STATE.sr.s1.openDatabases, dbKey);
+  renderSrSearchProtocol();
+}
+
+function clearSrRecords() {
+  if (!confirm("確定要清空目前已檢索／匯入的文獻清單嗎？")) return;
+  STATE.sr.s2.papers = [];
+  STATE.sr.s2.activeIdx = 0;
+  STATE.sr.s1.searchTotal = 0;
+  STATE.sr.s1.dedupRemoved = 0;
+  STATE.sr.s1.bySource = {};
+  STATE.sr.s1.hasRealSearch = true;
+  saveState();
+  renderSrSearchProtocol();
+  toast("🗑 已清空系統性綜述文獻清單");
+}
+
+async function runSrRealSearch() {
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線才能執行真實線上資料庫檢索");
+  const st = STATE.sr.s1;
+  const openDbs = Array.isArray(st.openDatabases) && st.openDatabases.length ? st.openDatabases : ["pubmed", "openalex"];
+  const cleanRound = st.searchNewRoundClean !== false;
+  const existing = (!cleanRound && st.hasRealSearch) ? (STATE.sr.s2.papers || []) : [];
+  startLiveStatus("系統性綜述跨庫檢索", [
+    { ms: 0, msg: `正在即時檢索 ${openDbs.join(" / ")}...` },
+    { ms: 2500, msg: "正在下載摘要並進行 DOI / 篇名自動去重..." },
+  ]);
+  try {
+    const compiledQ = _buildSrQueriesClient(st);
+    const res = await apiPost("/api/sr/search", {
+      projectId: STATE.projectId,
+      pico: { framework: st.framework, P: st.P, I: st.I, C: st.C, O: st.O },
+      customQuery: (st.customQuery && st.customQuery.trim()) ? st.customQuery.trim() : compiledQ.master,
+      databases: openDbs,
+      maxPerDb: Number(st.maxPerDb || 50),
+      existingRecords: existing,
+      paperLib: (STATE.settings.paths && STATE.settings.paths.paperLib) || "",
+    });
+    const roundObj = _commitSrRoundBatch(res.records || [], st.nextRoundName, {
+      bySource: res.bySource || {},
+      searchTotal: res.totalRaw || 0,
+      dedupRemoved: res.dedupRemoved || 0,
+      databases: openDbs.slice(),
+      cleanRound,
+    });
+    STATE.sr.s2.papers = res.records || [];
+    STATE.sr.s2.activeIdx = 0;
+    st.searchTotal = res.totalRaw || 0;
+    st.dedupRemoved = res.dedupRemoved || 0;
+    st.bySource = res.bySource || {};
+    st.hasRealSearch = true;
+    st.leftTab = "dedup";
+    saveState();
+    renderSrSearchProtocol();
+    const errKeys = Object.keys(res.errors || {});
+    finishLiveStatus(true, `${roundObj.name} 檢索完成：共 ${res.uniqueCount} 篇（新增 ${roundObj.newCount} 篇，沿用前輪判定 ${roundObj.reusedCount} 篇）${errKeys.length ? `（部分庫異常：${errKeys.join(", ")}）` : ""}`);
+    toast(`🔎 ${roundObj.name} 完成！共 ${res.uniqueCount} 篇（沿用前輪已篩 ${roundObj.reusedCount} 篇，免重篩）`);
+  } catch (e) {
+    finishLiveStatus(false, `檢索失敗：${e.message}`);
+    toast(`❌ 線上檢索失敗：${e.message}`);
+  }
+}
+
+async function uploadSrCitationFiles(evt) {
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線才能解析上傳的書目檔");
+  const files = Array.from((evt && evt.target && evt.target.files) || []);
+  if (!files.length) return;
+  startLiveStatus("解析外部資料庫書目檔", [
+    { ms: 0, msg: `正在解析 ${files.length} 個檔案並與既有清單去重...` },
+  ]);
+  try {
+    const payloadFiles = [];
+    for (const f of files) {
+      const b64 = await _fileToBase64(f);
+      payloadFiles.push({ name: f.name, contentBase64: b64 });
+    }
+    const st = STATE.sr.s1;
+    const existing = st.hasRealSearch ? (STATE.sr.s2.papers || []) : [];
+    const res = await apiPost("/api/sr/import", {
+      projectId: STATE.projectId,
+      existingRecords: existing,
+      files: payloadFiles,
+    });
+    const roundObj = _commitSrRoundBatch(res.records || [], st.nextRoundName);
+    STATE.sr.s2.papers = res.records || [];
+    STATE.sr.s2.activeIdx = 0;
+    st.searchTotal = res.totalRaw || 0;
+    st.dedupRemoved = res.dedupRemoved || 0;
+    st.bySource = res.bySource || {};
+    st.hasRealSearch = true;
+    st.leftTab = "dedup";
+    saveState();
+    renderSrSearchProtocol();
+    finishLiveStatus(true, `成功匯入 ${res.importedNow} 篇，去重後共 ${res.uniqueCount} 篇`);
+    toast(`📤 已匯入 ${files.length} 檔共 ${res.importedNow} 篇，合併去重後共 ${res.uniqueCount} 篇！`);
+  } catch (e) {
+    finishLiveStatus(false, `匯入失敗：${e.message}`);
+    toast(`❌ 書目檔匯入失敗：${e.message}`);
+  } finally {
+    if (evt && evt.target) evt.target.value = "";
+  }
+}
+
+async function importSrLocalPath() {
+  const inp = document.getElementById("srLocalImportPath");
+  const fp = _normalizeManualPath(inp && inp.value);
+  if (!fp) return toast("⚠️ 請先貼上本機書目檔路徑");
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線");
+  startLiveStatus("匯入本機書目檔", [
+    { ms: 0, msg: `正在解析 ${fp}...` },
+  ]);
+  try {
+    const st = STATE.sr.s1;
+    const existing = st.hasRealSearch ? (STATE.sr.s2.papers || []) : [];
+    const res = await apiPost("/api/sr/import", {
+      projectId: STATE.projectId,
+      existingRecords: existing,
+      localPaths: [fp],
+    });
+    const roundObj = _commitSrRoundBatch(res.records || [], st.nextRoundName);
+    STATE.sr.s2.papers = res.records || [];
+    STATE.sr.s2.activeIdx = 0;
+    st.searchTotal = res.totalRaw || 0;
+    st.dedupRemoved = res.dedupRemoved || 0;
+    st.bySource = res.bySource || {};
+    st.hasRealSearch = true;
+    st.leftTab = "dedup";
+    saveState();
+    renderSrSearchProtocol();
+    finishLiveStatus(true, `成功匯入 ${res.importedNow} 篇，去重後共 ${res.uniqueCount} 篇`);
+    toast(`📥 已匯入 ${res.importedNow} 篇，合併去重後共 ${res.uniqueCount} 篇！`);
+  } catch (e) {
+    finishLiveStatus(false, `匯入失敗：${e.message}`);
+    toast(`❌ 匯入失敗：${e.message}`);
+  }
+}
+
+function renderSrStage2() {
+  const st = STATE.sr.s2;
+  const allPapers = Array.isArray(st.papers) ? st.papers : [];
+  const left = document.getElementById("stageLeft");
+  const right = document.getElementById("stageRight");
+  const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+  // Default to Setup view on first visit or when no papers loaded yet
+  if (!st.viewMode) {
+    st.viewMode = (allPapers.length > 0 && st.setupDone) ? "screen" : "setup";
+  }
+  const viewMode = (allPapers.length === 0 && st.viewMode !== "fulltext") ? "setup" : st.viewMode;
+
+  const haStats = _computeHumanVsAiStats(allPapers);
+  const asrStats = _computeAsreviewLiveStats(allPapers, st.screeningHistory, Number(st.asreviewStoppingTarget || 30), st.asreviewMeta);
+  const nInc = allPapers.filter(x => x.decision === "include").length;
+  const nExc = allPapers.filter(x => x.decision === "exclude").length;
+  const nMay = allPapers.filter(x => x.decision === "maybe").length;
+  const nPend = allPapers.filter(x => !x.decision || x.decision === "pending").length;
+  const nConflict = allPapers.filter(x => (x.aiA && x.aiB && x.aiA !== x.aiB) || x.decision === "maybe").length;
+  const enabledModels = (STATE.settings && STATE.settings.models || []).filter(m => m.enabled);
+  const mAId = st.modelAId || (enabledModels[0] && enabledModels[0].id) || "";
+  const mBId = st.modelBId || (enabledModels[1] && enabledModels[1].id) || mAId;
+  const mDirectId = st.aiDirectModelId || mAId;
+  const curTransId = st.translateModelId || (STATE.settings.roles && STATE.settings.roles.translator) || (enabledModels[0] && enabledModels[0].id) || "free_auto_mt";
+  const aiDirectLimit = Number(st.aiDirectLimit || 20);
+  const asrOn = !!st.asreviewEnabled;
+  const asrModel = st.asreviewModel || "nb";
+  const asrStopTarget = Number(st.asreviewStoppingTarget || 30);
+  const asrHelpBadge = typeof PsychAIHelpBadge !== "undefined" ? PsychAIHelpBadge.render("asreview_active_learning") : "";
+  const showTrans = !!st.showTranslation;
+  const showAdvice = !!st.showAiAdvice;
+
+  const renderTopModeTabs = () => `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;padding:5px;border-radius:10px;background:#f1f5f9;border:1px solid #e2e8f0;">
+      <button class="chip-btn ${viewMode === "setup" ? "on" : ""}" style="flex:1;justify-content:center;font-weight:700;" onclick="setSrStage3View('setup')">⚙️ 1. 篩選前設定</button>
+      <button class="chip-btn ${viewMode === "screen" ? "on" : ""}" style="flex:1;justify-content:center;font-weight:700;" ${!allPapers.length ? "disabled" : ""} onclick="setSrStage3View('screen')">🎯 2. 摘要篩選 (${allPapers.length})</button>
+      <button class="chip-btn ${viewMode === "fulltext" ? "on" : ""}" style="flex:1;justify-content:center;font-weight:700;" ${!allPapers.length ? "disabled" : ""} onclick="setSrStage3View('fulltext')">📄 3. 全文篩選 (${nInc})</button>
+      <button class="chip-btn ${viewMode === "stats" ? "on" : ""}" style="flex:1;justify-content:center;font-weight:700;" ${!allPapers.length ? "disabled" : ""} onclick="setSrStage3View('stats')">📊 4. ASReview 統計</button>
+    </div>`;
+
+  const renderRoundBar = () => {
+    const rounds = Array.isArray(st.rounds) ? st.rounds : [];
+    const activeRd = st.activeRoundId || "all";
+    return `
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;padding:6px 10px;border-radius:8px;background:#f5f3ff;border:1px solid #ddd6fe;font-size:11.6px;">
+        <span style="font-weight:800;color:#5b21b6;">🔄 輪次 (Round)：</span>
+        <button class="chip-btn ${activeRd === "all" ? "on" : ""}" style="padding:2px 8px;font-size:11.2px;" onclick="selectSrRound('all')">全部彙總 (${allPapers.length})</button>
+        ${rounds.map(rd => `<button class="chip-btn ${activeRd === rd.id ? "on" : ""}" style="padding:2px 8px;font-size:11.2px;" title="邏輯：${esc(rd.conceptLogic || "")} · 時間：${esc(rd.createdAt || "")} · 新增 ${rd.newCount} / 沿用前輪 ${rd.reusedCount}" onclick="selectSrRound('${esc(rd.id)}')">${esc(rd.name)} (${rd.totalCount})</button>`).join("")}
+        <button class="btn btn-purple btn-sm" style="margin-left:auto;padding:2px 9px;font-size:11.2px;" onclick="startNewSrRound()">＋ 開啟新一輪 (Round ${rounds.length + 1})</button>
+      </div>`;
+  };
+
+  // ==================== VIEW 1: SETUP ====================
+  if (viewMode === "setup") {
+    const untransCount = allPapers.filter(x => !x.zhAbstract).length;
+    const batchRun = Boolean(window._SR_BATCH_TRANS_RUNNING);
+    const batchProg = window._SR_BATCH_TRANS_PROG || "";
+    left.innerHTML = `
+      <div class="card-title">
+        <span>⚙️ 綜述階段 3 · 篩選前設定</span>
+        <span class="status-pill ${allPapers.length ? "pill-done" : "pill-part"}">${allPapers.length ? `已載入 ${allPapers.length} 篇文獻` : "請先匯入文獻"}</span>
+      </div>
+      ${renderTopModeTabs()}
+
+      <div class="sec-box" style="border-left:4px solid #0284c7;background:#f0f9ff;">
+        <div class="sec-banner" style="color:#0369a1;"><span>1. 文獻資料來源與人工匯入（支援直接從步驟 3 開始）</span></div>
+        <div class="q-help" style="margin-bottom:8px;">已載入 <strong>${allPapers.length}</strong> 篇待篩選文獻。支援從 Web of Science、PubMed、Scopus、PsycINFO、CNKI 或 EndNote/Zotero 匯出書目檔直接匯入並自動去重。</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+            📂 上傳書目檔（.ris / .bib / .nbib / .csv / .tsv / .xlsx）
+            <input type="file" multiple accept=".ris,.bib,.nbib,.medline,.csv,.tsv,.xlsx,.txt" style="display:none;" onchange="importSrStage3Files(this.files);this.value='';" />
+          </label>
+          <button class="btn btn-outline btn-sm" onclick="goStage(2)">← 或前往階段 2 線上檢索</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input id="sr3LocalImportPath" type="text" placeholder="或貼上本機書目檔絕對路徑（如 C:\\...\\pubmed.ris）" style="flex:1;" />
+          <button class="btn btn-outline btn-sm" onclick="importSrStage3LocalPath()">📥 匯入本機檔</button>
+        </div>
+      </div>
+
+      <div class="sec-box" style="border-left:4px solid #0d9488;background:#f0fdfa;">
+        <div class="sec-banner" style="color:#0f766e;"><span>2. 閱讀翻譯與 AI 輔助建議開關</span></div>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+            <input type="checkbox" ${showTrans ? "checked" : ""} onchange="STATE.sr.s2.showTranslation=this.checked;saveState();renderSrStage2();" style="margin-top:3px;" />
+            <div>
+              <div style="font-weight:700;font-size:13px;color:#0f172a;">🌐 顯示中文翻譯對照（在原文摘要下方顯示中文標題與摘要）</div>
+              <div style="font-size:11.6px;color:#475569;">開啟後可選擇逐篇即時翻譯或一次批次預譯全部文獻，翻譯結果自動快取不重複計費。</div>
+            </div>
+          </label>
+          ${showTrans ? `
+          <div style="margin-left:22px;padding:8px 10px;background:#fff;border-radius:8px;border:1px solid #99f6e4;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <span style="font-size:11.6px;font-weight:700;color:#0f766e;">翻譯引擎／模型：</span>
+            <select style="font-size:11.8px;max-width:260px;" onchange="STATE.sr.s2.translateModelId=this.value;STATE.settings.roles.translator=this.value;saveState();">
+              ${_renderTranslationModelOptions(curTransId, enabledModels)}
+            </select>
+            ${allPapers.length > 0 ? (batchRun
+              ? `<button class="btn btn-rose btn-sm" onclick="stopSrBatchTranslation()">⏹ 停止批次翻譯 (${esc(batchProg)})</button>`
+              : (untransCount > 0
+                ? `<button class="btn btn-teal btn-sm" onclick="translateAllSrPapers()">⚡ 預先翻譯全部 (剩 ${untransCount} 篇)</button>`
+                : `<span class="status-pill pill-done">✓ 全部已翻譯完成</span>`)) : ""}
+          </div>` : ""}
+
+          <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+            <input type="checkbox" ${showAdvice ? "checked" : ""} onchange="STATE.sr.s2.showAiAdvice=this.checked;saveState();renderSrStage2();" style="margin-top:3px;" />
+            <div>
+              <div style="font-weight:700;font-size:13px;color:#0f172a;">💡 人工篩選時開啟 AI 輔助建議（依 PICO 標準提供判讀參考）</div>
+              <div style="font-size:11.6px;color:#475569;">若需嚴格獨立盲篩以計算「人工 vs. AI」客觀信度，建議先關閉此選項。</div>
+            </div>
+          </label>
+
+          <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+            <input type="checkbox" ${st.highlightKeywords !== false ? "checked" : ""} onchange="STATE.sr.s2.highlightKeywords=this.checked;saveState();renderSrStage2();" style="margin-top:3px;" />
+            <div>
+              <div style="font-weight:700;font-size:13px;color:#0f172a;">🖍 關鍵詞自動彩色高亮（在標題與摘要中依 IC / EC 概念分色標示）</div>
+              <div style="font-size:11.6px;color:#475569;">自動高亮區塊 A/B 設定的納入詞（藍／綠／黃）與排除詞（紅，如 systematic review），篩選卡上方亦可隨時一鍵開關。</div>
+            </div>
+          </label>
+        </div>
+      </div>`;
+
+    right.innerHTML = `
+      <div class="card-title">
+        <span>⚡ 排序引擎與 AI 評委設定</span>
+        <span class="status-pill pill-gray">設定完成後進入極簡篩選</span>
+      </div>
+
+      <div class="sec-box" style="border-left:4px solid #2563eb;background:#f8fbff;">
+        <div class="sec-banner" style="color:#1d4ed8;"><span>3. ASReview 主動學習排序設定 ${asrHelpBadge}</span><span class="status-pill ${asrOn ? "pill-done" : "pill-gray"}">${asrOn ? "已啟用" : "未啟用"}</span></div>
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-bottom:8px;">
+          <input type="checkbox" ${asrOn ? "checked" : ""} onchange="STATE.sr.s2.asreviewEnabled=this.checked;saveState();renderSrStage2();" style="margin-top:3px;" />
+          <div>
+            <div style="font-weight:700;font-size:13px;color:#0f172a;">⚡ 啟用 ASReview 主動學習排序（本地零 API 費用）</div>
+            <div style="font-size:11.6px;color:#475569;">標註至少 1 篇納入與 1 篇排除後，每標註一篇自動將最可能相關的下一篇置頂。</div>
+          </div>
+        </label>
+        <div class="field-row">
+          <div>
+            <label class="field-label">分類器模型（Classifier）</label>
+            <select onchange="STATE.sr.s2.asreviewModel=this.value;saveState();">
+              <option value="nb" ${asrModel === "nb" ? "selected" : ""}>Naive Bayes (ASReview 預設 α=3.822)</option>
+              <option value="lr" ${asrModel === "lr" ? "selected" : ""}>Logistic Regression (L2 Balanced)</option>
+              <option value="svm" ${asrModel === "svm" ? "selected" : ""}>Linear SVM (Sigmoid Calibrated)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">SAFE 停止規則（連續排除篇數）</label>
+            <select onchange="STATE.sr.s2.asreviewStoppingTarget=Number(this.value);saveState();">
+              ${[10, 20, 30, 50, 100].map(n => `<option value="${n}" ${asrStopTarget === n ? "selected" : ""}>連續排除 ${n} 篇提醒停止</option>`).join("")}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-box prag-bar">
+        <div class="sec-banner" style="color:#5b21b6;"><span>4. AI 獨立篩選與雙模型評委設定（供人機比對）</span></div>
+        <div class="field-row" style="margin-bottom:8px;">
+          <div>
+            <label class="field-label">AI 直接篩選模型（與人工比對）</label>
+            <select onchange="STATE.sr.s2.aiDirectModelId=this.value;saveState();">
+              ${enabledModels.map(m => `<option value="${esc(m.id)}" ${m.id === mDirectId ? "selected" : ""}>${esc(m.name)}</option>`).join("") || '<option value="">請先於設定啟用模型</option>'}
+            </select>
+          </div>
+          <div>
+            <label class="field-label">單次 AI 篩選批次</label>
+            <select onchange="STATE.sr.s2.aiDirectLimit=Number(this.value);saveState();">
+              ${[10, 20, 30, 50].map(n => `<option value="${n}" ${aiDirectLimit === n ? "selected" : ""}>每批 ${n} 篇</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div>
+            <label class="field-label">雙盲 AI 評委 A</label>
+            <select onchange="STATE.sr.s2.modelAId=this.value;saveState();">
+              ${enabledModels.map(m => `<option value="${esc(m.id)}" ${m.id === mAId ? "selected" : ""}>${esc(m.name)}</option>`).join("") || '<option value="">請先於設定啟用模型</option>'}
+            </select>
+          </div>
+          <div>
+            <label class="field-label">雙盲 AI 評委 B</label>
+            <select onchange="STATE.sr.s2.modelBId=this.value;saveState();">
+              ${enabledModels.map(m => `<option value="${esc(m.id)}" ${m.id === mBId ? "selected" : ""}>${esc(m.name)}</option>`).join("") || '<option value="">請先於設定啟用模型</option>'}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary" style="flex:1;padding:10px 16px;font-size:14px;font-weight:800;" ${!allPapers.length ? "disabled" : ""} onclick="finishSrStage3Setup()">▶ 完成設定，進入專注篩選介面 →</button>
+      </div>
+      ${stageNavFooter(3)}`;
+    return;
+  }
+
+  // ==================== VIEW 2.5: FULL-TEXT SCREENING (REUSES SHARED READER & GLOBAL TRANSLATION CACHE) ====================
+  if (viewMode === "fulltext") {
+    const activeRd = st.activeRoundId && st.activeRoundId !== "all" ? st.activeRoundId : null;
+    const ftIndices = [];
+    allPapers.forEach((x, idx) => {
+      if (x.decision !== "include") return;
+      if (activeRd && Array.isArray(x.rounds) && x.rounds.length && !x.rounds.includes(activeRd)) return;
+      ftIndices.push(idx);
+    });
+    if (!ftIndices.length) {
+      left.innerHTML = `
+        <div class="card-title"><span>📄 綜述階段 3 · 全文篩選（與雙語精讀器共用引擎）</span><span class="status-pill pill-part">支援直接從全文篩選切入</span></div>
+        ${renderTopModeTabs()}
+        <div class="sec-box" style="border-left:4px solid #0284c7;background:#f0f9ff;">
+          <div class="sec-banner" style="color:#0369a1;"><span>📥 已篩完摘要？直接匯入進入全文篩選的文獻清單</span></div>
+          <div class="q-help" style="margin-bottom:10px;">若您已在其他工具（如 Covidence、Rayyan、ASReview 或 Excel）完成摘要篩選，可直接在此匯入「已通過摘要篩選的候選書目檔」，系統會自動標記為<strong>通過摘要初篩</strong>並立即進入全文精讀與全文篩選。</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+              📂 上傳已通過摘要篩選的書目檔（.ris / .bib / .csv / .xlsx）
+              <input type="file" multiple accept=".ris,.bib,.nbib,.medline,.csv,.tsv,.xlsx,.txt" style="display:none;" onchange="importSrStage3Files(this.files, true);this.value='';" />
+            </label>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input id="sr3LocalFtImportPath" type="text" placeholder="或貼上本機候選書目檔絕對路徑..." style="flex:1;" />
+            <button class="btn btn-outline btn-sm" onclick="importSrStage3LocalPath(true)">📥 匯入本機檔至全文篩選</button>
+          </div>
+        </div>`;
+      right.innerHTML = `<div class="card-title"><span>🎯 操作提示</span></div><div class="q-help" style="margin-bottom:10px;">您也可以先在「🎯 2. 摘要篩選」標記納入文獻，再切回此處進行全文篩選。</div><button class="btn btn-primary" onclick="setSrStage3View('screen')">← 前往摘要篩選</button>`;
+      return;
+    }
+    if (typeof st.ftActivePos !== "number" || st.ftActivePos < 0 || st.ftActivePos >= ftIndices.length) st.ftActivePos = 0;
+    const origIdx = ftIndices[st.ftActivePos];
+    const fp = allPapers[origIdx];
+    const nFtInc = ftIndices.filter(i => allPapers[i].ftDecision === "include").length;
+    const nFtExc = ftIndices.filter(i => allPapers[i].ftDecision === "exclude").length;
+    if (!Array.isArray(st.ftExcludeReasons) || !st.ftExcludeReasons.length) {
+      st.ftExcludeReasons = ["無法取得全文", "非目標測量指標", "樣本重複/二次發表", "統計數據不全", "方法學品質不符"];
+    }
+    const rs = window._READER_STATE || { pdfs: [] };
+    if (BACKEND_ONLINE && (!rs.pdfs || !rs.pdfs.length) && !window._SR_FT_PDF_LIST_FETCHED) {
+      window._SR_FT_PDF_LIST_FETCHED = true;
+      refreshReaderPdfList().then(() => { if (STATE.sr.s2.viewMode === "fulltext") renderSrStage2(); }).catch(() => {});
+    }
+    const ftPage = Math.max(1, Number(fp._ftPage || 1));
+    const ftPageCount = Math.max(1, Number(fp._ftPageCount || 1));
+    const hasPdf = !!(fp.pdfPath && fp.pdfPath.trim());
+
+    left.innerHTML = `
+      <div class="card-title">
+        <span>📄 全文篩選（共用雙語 PDF 精讀與全域翻譯快取）</span>
+        <span class="status-pill pill-done">第 ${st.ftActivePos + 1} / ${ftIndices.length} 篇 · 全文納入 ${nFtInc} · 排除 ${nFtExc}</span>
+      </div>
+      ${renderTopModeTabs()}
+      ${renderRoundBar()}
+
+      <div class="sec-box" style="background:#f8fafc;border:1px solid #cbd5e1;padding:10px 12px;margin-bottom:8px;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+          <select style="flex:1;min-width:200px;font-size:12px;" onchange="STATE.sr.s2.ftActivePos=Number(this.value);saveState();renderSrStage2();">
+            ${ftIndices.map((gi, pos) => {
+              const x = allPapers[gi];
+              const badge = x.ftDecision === "include" ? "✓ " : x.ftDecision === "exclude" ? "✕ " : x.ftDecision === "maybe" ? "? " : "○ ";
+              return `<option value="${pos}" ${pos === st.ftActivePos ? "selected" : ""}>${badge}[${esc(x.id)}] ${esc((x.title || "").slice(0, 68))}</option>`;
+            }).join("")}
+          </select>
+          ${fp.ftInheritedFromRound ? `<span class="status-pill pill-teal" style="font-size:11px;">♻️ 沿用 ${esc(fp.ftInheritedFromRound)} 全文判定</span>` : ""}
+          <span class="status-pill ${fp.ftDecision === "include" ? "pill-done" : fp.ftDecision === "exclude" ? "pill-todo" : fp.ftDecision === "maybe" ? "pill-warn" : "pill-gray"}">
+            ${fp.ftDecision === "include" ? "✓ 全文納入" : fp.ftDecision === "exclude" ? `✕ 全文排除${fp.ftReason ? ` (${esc(fp.ftReason)})` : ""}` : fp.ftDecision === "maybe" ? "? 全文待定" : "○ 待全文篩選"}
+          </span>
+        </div>
+        <div style="font-size:13.8px;font-weight:800;color:#0f172a;margin-bottom:6px;">${esc(fp.title)}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <select style="flex:1;min-width:180px;font-size:11.6px;" onchange="if(this.value) bindSrFullTextPdf(${origIdx}, this.value);">
+            <option value="">${(rs.pdfs && rs.pdfs.length) ? `— 從中央文獻庫選擇綁定 PDF（共 ${rs.pdfs.length} 份）—` : "— 選擇或下方貼上本機 PDF 路徑 —"}</option>
+            ${(rs.pdfs || []).map(pdf => `<option value="${esc(pdf.path)}" ${fp.pdfPath === pdf.path ? "selected" : ""}>${pdf.hasDualPdf ? "📑 " : "📄 "}${esc(pdf.relPath)}</option>`).join("")}
+          </select>
+          <input id="srFtPdfPathInput" type="text" value="${esc(fp.pdfPath || "")}" placeholder="或貼上本機 PDF 路徑..." style="flex:1;min-width:160px;font-size:11.6px;padding:4px 7px;" />
+          <button class="btn btn-outline btn-sm" style="font-size:11.2px;" onclick="bindSrFullTextPdf(${origIdx}, document.getElementById('srFtPdfPathInput')?.value||'')">📎 綁定</button>
+          ${hasPdf ? `<button class="btn btn-teal btn-sm" style="font-size:11.2px;" onclick="openSrFullTextInSharedReader(${origIdx})">📖 於雙語精讀器全螢幕閱讀</button>` : ""}
+        </div>
+      </div>
+
+      ${hasPdf ? `
+      <div class="sec-box" style="background:#fff;border:1px solid #cbd5e1;padding:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+          <span style="font-size:11.8px;font-weight:700;color:#334155;">📄 PDF 頁面預覽（第 ${ftPage} / ${ftPageCount} 頁）</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="changeSrFtPage(${origIdx}, ${Math.max(1, ftPage - 1)})">◀ 上頁</button>
+            <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="changeSrFtPage(${origIdx}, ${Math.min(ftPageCount, ftPage + 1)})">下頁 ▶</button>
+          </div>
+        </div>
+        <div style="max-height:420px;overflow:auto;text-align:center;background:#f1f5f9;border-radius:6px;padding:6px;">
+          <img src="/api/reader/pdf-page?path=${encodeURIComponent(fp.pdfPath)}&page=${ftPage}&zoom=1.35" alt="PDF Page ${ftPage}" style="max-width:100%;height:auto;border-radius:4px;box-shadow:0 1px 4px rgba(0,0,0,.12);" />
+        </div>
+      </div>` : `<div class="sec-box" style="background:#fffbeb;border:1px solid #fde68a;"><div class="q-help">尚未綁定本篇的 PDF 全文檔。請從上方下拉選單挑選中央文獻庫 PDF 或貼上本機 PDF 路徑；若該 PDF 曾在「📖 學習及閱讀輔助」翻譯過，綁定後將<strong>自動載入全域快取譯文，零重複翻譯</strong>。</div></div>`}`;
+
+    right.innerHTML = `
+      <div class="card-title">
+        <span>✓ 全文篩選決策與共用雙語翻譯</span>
+        <span class="status-pill pill-teal">⚡ 全域翻譯快取已連動</span>
+      </div>
+
+      <div class="sec-box emo-bar" style="padding:12px;">
+        <div class="opt-grid-3" style="margin-bottom:10px;">
+          <button class="opt-btn ${fp.ftDecision === "include" ? "active-green" : ""}" style="padding:10px 6px;" onclick="setSrFullTextDecision(${origIdx}, 'include', '')"><span class="t" style="font-size:13.5px;">✓ 全文納入</span><span class="d">進入階段 4 萃取</span></button>
+          <button class="opt-btn ${fp.ftDecision === "maybe" ? "active-amber" : ""}" style="padding:10px 6px;" onclick="setSrFullTextDecision(${origIdx}, 'maybe', '')"><span class="t" style="font-size:13.5px;">? 全文待定</span><span class="d">保留至複核</span></button>
+          <button class="opt-btn ${fp.ftDecision === "exclude" ? "active-amber" : ""}" style="padding:10px 6px;${fp.ftDecision === "exclude" ? "border-color:#dc2626;background:#fef2f2;" : ""}" onclick="setSrFullTextDecision(${origIdx}, 'exclude', '')"><span class="t" style="font-size:13.5px;">✕ 全文排除</span><span class="d">計入 PRISMA 全文排除</span></button>
+        </div>
+        <label class="field-label" style="margin-bottom:4px;color:#b91c1c;">快速全文排除理由（點擊即標記排除）：</label>
+        <div class="chip-row" style="margin-bottom:8px;">
+          ${st.ftExcludeReasons.map(r => `<button class="chip-btn ${fp.ftDecision === "exclude" && fp.ftReason === r ? "on" : ""}" onclick="setSrFullTextDecision(${origIdx}, 'exclude', '${esc(r)}')">${esc(r)}</button>`).join("")}
+        </div>
+        <input type="text" value="${esc(fp.ftReason || "")}" placeholder="或自訂本篇全文納入／排除理由..." style="width:100%;font-size:12px;padding:4px 8px;margin-bottom:6px;" oninput="STATE.sr.s2.papers[${origIdx}].ftReason=this.value;saveState();" />
+        <textarea rows="2" placeholder="📝 全文審閱注記（例如：頁碼、樣本量、效應量數值線索、方法學偏倚備註）..." style="width:100%;font-size:12px;padding:5px 8px;border-radius:6px;border:1px solid #cbd5e1;margin-bottom:8px;" oninput="STATE.sr.s2.papers[${origIdx}].ftNotes=this.value;saveState();">${esc(fp.ftNotes || "")}</textarea>
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <button class="btn btn-outline btn-sm" style="flex:1;" onclick="STATE.sr.s2.ftActivePos=Math.max(0,STATE.sr.s2.ftActivePos-1);renderSrStage2();">← 上一篇全文</button>
+          <button class="btn btn-primary btn-sm" style="flex:1;" onclick="STATE.sr.s2.ftActivePos=(STATE.sr.s2.ftActivePos+1)%${ftIndices.length};renderSrStage2();">下一篇全文 →</button>
+        </div>
+      </div>
+
+      ${hasPdf ? `
+      <div class="sec-box" style="background:#f0fdfa;border:1px solid #99f6e4;padding:10px 12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+          <span style="font-size:12px;font-weight:800;color:#0f766e;">🌐 全文雙語翻譯（共用精讀器引擎 · 第 ${ftPage} 頁）</span>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-teal btn-sm" style="padding:2px 9px;font-size:11.2px;" onclick="translateSrFullTextPage(${origIdx}, ${ftPage}, false)">⚡ 載入／翻譯第 ${ftPage} 頁</button>
+            <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="translateSrFullTextPage(${origIdx}, ${ftPage}, true)">🔄 強制重譯</button>
+          </div>
+        </div>
+        ${fp._ftTransLabel ? `<div style="font-size:11px;color:#0f766e;margin-bottom:4px;">${esc(fp._ftTransLabel)}</div>` : ""}
+        <div style="font-size:12.8px;color:#1e293b;background:#fff;padding:10px;border-radius:6px;border:1px solid #ccfbf1;max-height:240px;overflow:auto;line-height:1.6;white-space:pre-wrap;">${fp._ftTranslating ? "⏳ 正在檢查全域快取並翻譯本頁..." : esc(fp._ftTransText || "點擊上方「載入／翻譯當前頁」——若本頁曾在雙語精讀器翻譯過，將直接命中全域快取零耗時顯示。")}</div>
+      </div>` : ""}
+      ${stageNavFooter(3)}`;
+    return;
+  }
+
+  // ==================== VIEW 3: ASREVIEW & SCREENING ANALYTICS ====================
+  if (viewMode === "stats") {
+    const reasonCounts = {};
+    allPapers.forEach(x => {
+      if (x.decision === "exclude") {
+        const r = (x.reason || "未分類").trim() || "未分類";
+        reasonCounts[r] = (reasonCounts[r] || 0) + 1;
+      }
+    });
+    const reasonEntries = Object.entries(reasonCounts).sort((a, b) => b[1] - a[1]);
+    const maxReasonCnt = Math.max(1, ...(reasonEntries.map(e => e[1])));
+
+    left.innerHTML = `
+      <div class="card-title">
+        <span>📊 ASReview 主動學習與篩選成果儀表板 ${asrHelpBadge}</span>
+        <span class="status-pill ${asrStats.stoppingReached ? "pill-done" : "pill-part"}">${asrStats.stoppingReached ? "✓ 已達 SAFE 停止建議" : `已篩 ${asrStats.totalScreened} / ${allPapers.length} 篇`}</span>
+      </div>
+      ${renderTopModeTabs()}
+
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;">
+        <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px;text-align:center;">
+          <div style="font-size:11.2px;color:#1e40af;font-weight:700;">篩選進度 (Reviewed)</div>
+          <div style="font-size:19px;font-weight:800;color:#1d4ed8;">${asrStats.progressPct}%</div>
+          <div style="font-size:11px;color:#475569;">${asrStats.totalScreened} / ${allPapers.length} 篇</div>
+        </div>
+        <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;padding:10px;text-align:center;">
+          <div style="font-size:11.2px;color:#047857;font-weight:700;">已發現相關文獻 (Precision)</div>
+          <div style="font-size:19px;font-weight:800;color:#059669;">${nInc} 篇</div>
+          <div style="font-size:11px;color:#475569;">查準率 ${asrStats.precisionPct}%</div>
+        </div>
+        <div style="background:${asrStats.stoppingReached ? "#ecfdf5" : "#fffbeb"};border:1px solid ${asrStats.stoppingReached ? "#6ee7b7" : "#fde68a"};border-radius:10px;padding:10px;text-align:center;">
+          <div style="font-size:11.2px;color:${asrStats.stoppingReached ? "#047857" : "#b45309"};font-weight:700;">SAFE 連續排除</div>
+          <div style="font-size:19px;font-weight:800;color:${asrStats.stoppingReached ? "#059669" : "#d97706"};">${asrStats.consecutiveExcludes} / ${asrStats.stoppingTarget}</div>
+          <div style="font-size:11px;color:#475569;">${asrStats.stoppingReached ? "✓ 可安全停止" : "距停止閾值"}</div>
+        </div>
+        <div style="background:#f5f3ff;border:1px solid #ddd6fe;border-radius:10px;padding:10px;text-align:center;">
+          <div style="font-size:11.2px;color:#5b21b6;font-weight:700;">節省審閱工作量 (Work Saved)</div>
+          <div style="font-size:19px;font-weight:800;color:#6d28d9;">${asrStats.workSavedPct}%</div>
+          <div style="font-size:11px;color:#475569;">尚餘 ${nPend} 篇未篩</div>
+        </div>
+        <div style="background:#f0fdfa;border:1px solid #99f6e4;border-radius:10px;padding:10px;text-align:center;">
+          <div style="font-size:11.2px;color:#0f766e;font-weight:700;">主動學習發現增益 (Recall Gain)</div>
+          <div style="font-size:19px;font-weight:800;color:#0d9488;">${asrStats.recallGainRatio}×</div>
+          <div style="font-size:11px;color:#475569;">相對隨機排序（>1 越佳）</div>
+        </div>
+        <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px;text-align:center;">
+          <div style="font-size:11.2px;color:#334155;font-weight:700;">最近 10 篇命中率</div>
+          <div style="font-size:19px;font-weight:800;color:#0f172a;">${asrStats.recentHitRatePct}%</div>
+          <div style="font-size:11px;color:#475569;">趨近 0% 表示接近掏空</div>
+        </div>
+      </div>
+
+      ${_renderAsreviewDiscoveryCard(asrStats, allPapers.length)}
+      ${_renderAsreviewDensityBar(asrStats)}`;
+
+    right.innerHTML = `
+      <div class="card-title">
+        <span>📈 PRISMA 進度、排除理由與人機信度</span>
+        <button class="btn btn-primary btn-sm" onclick="setSrStage3View('screen')">← 返回專注篩選</button>
+      </div>
+
+      <div class="preview-box" style="background:#fff;text-align:center;margin-bottom:10px;">
+        <div style="font-size:12.6px;font-weight:800;color:#1e293b;margin-bottom:4px;">PRISMA 2020 即時篩選進度流</div>
+        <svg viewBox="0 0 580 116" style="width:100%;height:auto;">
+          <rect x="8" y="30" width="118" height="54" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+          <text x="67" y="53" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1e40af">初檢去重後</text>
+          <text x="67" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#334155">n = ${allPapers.length}</text>
+          <line x1="126" y1="57" x2="156" y2="57" stroke="#475569" stroke-width="1.8"/>
+          <rect x="156" y="30" width="122" height="54" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.8"/>
+          <text x="217" y="53" text-anchor="middle" font-size="11.5" font-weight="800" fill="#b91c1c">本批已排除</text>
+          <text x="217" y="72" text-anchor="middle" font-size="12" font-weight="800" fill="#dc2626">n = ${nExc}</text>
+          <line x1="278" y1="57" x2="308" y2="57" stroke="#475569" stroke-width="1.8"/>
+          <rect x="308" y="30" width="116" height="54" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
+          <text x="366" y="53" text-anchor="middle" font-size="11.5" font-weight="800" fill="#b45309">待仲裁分歧</text>
+          <text x="366" y="72" text-anchor="middle" font-size="12" font-weight="800" fill="#d97706">n = ${nMay}</text>
+          <line x1="424" y1="57" x2="454" y2="57" stroke="#475569" stroke-width="1.8"/>
+          <rect x="454" y="30" width="118" height="54" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+          <text x="513" y="53" text-anchor="middle" font-size="11.5" font-weight="800" fill="#047857">納入全文萃取</text>
+          <text x="513" y="72" text-anchor="middle" font-size="13" font-weight="800" fill="#059669">n = ${nInc}</text>
+        </svg>
+      </div>
+
+      <div class="sec-box" style="border-left:4px solid #0284c7;background:#f0f9ff;">
+        <div class="sec-banner" style="color:#0369a1;"><span>🤖 人工 vs. AI 獨立篩選比對（Human–AI Reliability）</span><span class="status-pill ${haStats.pairedCount > 0 ? "pill-done" : "pill-gray"}">${haStats.pairedCount > 0 ? `一致率 ${haStats.agreementPct}% · κ=${haStats.kappa}` : `已 AI 篩 ${haStats.aiScreenedCount} 篇`}</span></div>
+        ${haStats.pairedCount > 0 ? `
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;font-size:11.6px;text-align:center;background:#fff;padding:8px;border-radius:8px;border:1px solid #bae6fd;margin-bottom:8px;">
+          <div><div style="font-size:15px;color:#059669;font-weight:800;">${haStats.hi_ai}</div><div style="color:#64748b;">共同納入</div></div>
+          <div><div style="font-size:15px;color:#475569;font-weight:800;">${haStats.he_ae}</div><div style="color:#64748b;">共同排除</div></div>
+          <div><div style="font-size:15px;color:#d97706;font-weight:800;">${haStats.hi_ae}</div><div style="color:#64748b;">人納 AI排</div></div>
+          <div><div style="font-size:15px;color:#dc2626;font-weight:800;">${haStats.he_ai}</div><div style="color:#64748b;">人排 AI納</div></div>
+        </div>` : `<div class="q-help" style="margin-bottom:8px;">尚未同時具備人工與 AI 直接篩選配對紀錄；點擊下方按鈕即可執行獨立 AI 篩選（絕不覆蓋人工判定）。</div>`}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" onclick="runSrAiDirectScreen()">🤖 執行 AI 直接篩選（每批 ${aiDirectLimit} 篇）</button>
+          <button class="btn btn-purple btn-sm" onclick="runSrDualAiScreen()">🤖 AI 雙評 (A vs. B)</button>
+          <button class="btn btn-success btn-sm" onclick="exportSrScreeningCsv()">💾 匯出篩選紀錄 CSV</button>
+        </div>
+      </div>
+
+      <div class="sec-box" style="background:#fff;border:1px solid #e2e8f0;">
+        <div class="sec-banner" style="color:#334155;"><span>📋 PRISMA 排除原因統計（已排除 ${nExc} 篇）</span></div>
+        ${reasonEntries.length ? reasonEntries.map(([lbl, cnt]) => {
+          const pct = Math.round((cnt / maxReasonCnt) * 100);
+          return `<div style="margin-bottom:6px;">
+            <div style="display:flex;justify-content:space-between;font-size:11.8px;color:#334155;margin-bottom:2px;"><span>${esc(lbl)}</span><strong>${cnt} 篇 (${Math.round(100 * cnt / Math.max(1, nExc))}%)</strong></div>
+            <div style="height:6px;background:#f1f5f9;border-radius:999px;overflow:hidden;"><div style="height:100%;width:${pct}%;background:#ef4444;"></div></div>
+          </div>`;
+        }).join("") : `<div class="q-help">尚無排除紀錄。</div>`}
+      </div>
+      ${stageNavFooter(3)}`;
+    return;
+  }
+
+  // ==================== VIEW 2: CLEAN FOCUSED SCREENING ====================
+  const filterMode = st.filterMode || "all";
+  if (st.activeIdx >= allPapers.length || st.activeIdx < 0) st.activeIdx = 0;
+  const p = allPapers[st.activeIdx];
+  const pProb = typeof p.asreviewProb === "number" ? Math.round(p.asreviewProb * 1000) / 10 : null;
+  const needsAutoTrans = showTrans && !p.zhAbstract && !p.zhTitle && !p._transDone && !p._translating && !p._transErr;
+  const needsAutoAdvice = showAdvice && !p.aiAdvice && !p._advising && !p._adviceErr;
+  if (!Array.isArray(st.includeReasons) || !st.includeReasons.length) {
+    st.includeReasons = ["符合全部 PICO", "實證多模態/行為數據", "核心理論/方法基準", "樣本與測量嚴謹"];
+  }
+  if (!Array.isArray(st.maybeReasons) || !st.maybeReasons.length) {
+    st.maybeReasons = ["未取得摘要", "需查全文確認是否實證", "方法描述不清", "需第二評委仲裁"];
+  }
+  if (!Array.isArray(st.excludeReasons) || !st.excludeReasons.length) {
+    st.excludeReasons = ["非目標族群", "非目標干預/方法", "無實證數據", "無對照組", "重複樣本", "非目標語種/文體"];
+  }
+  const incReasons = st.includeReasons;
+  const mayReasons = st.maybeReasons;
+  const excReasons = st.excludeReasons;
+  const editingReasons = !!st._editingReasonTags;
+  const hlEnabled = st.highlightKeywords !== false;
+
+  const hlPalette = [
+    { bg: "#dbeafe", fg: "#1e3a8a", bd: "#93c5fd" }, // IC1 blue
+    { bg: "#d1fae5", fg: "#065f46", bd: "#6ee7b7" }, // IC2 emerald
+    { bg: "#fef3c7", fg: "#92400e", bd: "#fcd34d" }, // IC3 amber
+    { bg: "#ede9fe", fg: "#5b21b6", bd: "#c4b5fd" }, // IC4 purple
+    { bg: "#e0f2fe", fg: "#075985", bd: "#7dd3fc" }, // IC5 sky
+  ];
+  const ecColor = { bg: "#fee2e2", fg: "#991b1b", bd: "#fca5a5" };
+  const hlGroups = [];
+  let icColorIdx = 0;
+  _ensureSrEligibilityCriteria(STATE.sr.s1).forEach(c => {
+    const terms = String(c.keywords || "")
+      .split(/[,;/、，；\n]+|\s+OR\s+/i)
+      .map(s => s.trim().replace(/^["']|["']$/g, "").replace(/\*+$/, ""))
+      .filter(s => s.length >= 2);
+    if (!terms.length) return;
+    const color = c.type === "exclude" ? ecColor : hlPalette[icColorIdx++ % hlPalette.length];
+    hlGroups.push({ id: c.id, type: c.type, text: c.text || c.id, terms, color });
+  });
+
+  const _hlHitsByGroup = {};
+  const highlightText = (rawStr) => {
+    const txt = String(rawStr || "");
+    if (!hlEnabled || !hlGroups.length || !txt) return esc(txt);
+    const termEntries = [];
+    hlGroups.forEach((g, gi) => {
+      g.terms.forEach(t => termEntries.push({ term: t, gi, id: g.id, color: g.color }));
+    });
+    termEntries.sort((a, b) => b.term.length - a.term.length);
+    const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const patterns = termEntries.map((e, idx) => {
+      const isAscii = /^[a-zA-Z0-9\s-]+$/.test(e.term);
+      const core = escapeRx(e.term);
+      const pat = isAscii ? `\\b${core}(?:e?s)?\\b` : core;
+      return `(?<g${idx}>${pat})`;
+    });
+    let rx;
+    try {
+      rx = new RegExp(patterns.join("|"), "gi");
+    } catch (_) {
+      return esc(txt);
+    }
+    let out = "";
+    let lastIdx = 0;
+    for (const m of txt.matchAll(rx)) {
+      const start = m.index || 0;
+      if (start > lastIdx) out += esc(txt.slice(lastIdx, start));
+      let matchedEntry = null;
+      if (m.groups) {
+        for (let idx = 0; idx < termEntries.length; idx++) {
+          if (m.groups[`g${idx}`] !== undefined) {
+            matchedEntry = termEntries[idx];
+            break;
+          }
+        }
+      }
+      if (matchedEntry) {
+        const gKey = matchedEntry.id;
+        if (!_hlHitsByGroup[gKey]) _hlHitsByGroup[gKey] = new Set();
+        _hlHitsByGroup[gKey].add(m[0]);
+        const c = matchedEntry.color;
+        out += `<mark title="${esc(gKey)}" style="background:${c.bg};color:${c.fg};border:1px solid ${c.bd};border-radius:4px;padding:0 3px;font-weight:700;">${esc(m[0])}</mark>`;
+      } else {
+        out += esc(m[0]);
+      }
+      lastIdx = start + m[0].length;
+    }
+    if (lastIdx < txt.length) out += esc(txt.slice(lastIdx));
+    return out;
+  };
+
+  const titleHtml = highlightText(p.title || "");
+  const absRaw = p.abstract || p.abs || "";
+  const absHtml = absRaw ? highlightText(absRaw) : esc("（此筆文獻未提供摘要，可依篇名或 DOI 查閱全文）");
+  const editingMeta = !!st._editingPaperMeta;
+  const listCollapsed = !!st._srListCollapsed;
+  const filterLabels = {
+    all: "全部",
+    pending: "待篩選",
+    ha_diff: "人機分歧",
+    conflict: "分歧/待定",
+    include: "已納入",
+    exclude: "已排除",
+  };
+  const filteredEntries = [];
+  allPapers.forEach((x, idx) => {
+    let ok = true;
+    if (filterMode === "pending") ok = !x.decision || x.decision === "pending";
+    else if (filterMode === "conflict") ok = (x.aiA && x.aiB && x.aiA !== x.aiB) || x.decision === "maybe";
+    else if (filterMode === "ha_diff") ok = (x.decision === "include" || x.decision === "exclude") && (x.aiDirect === "include" || x.aiDirect === "exclude") && x.decision !== x.aiDirect;
+    else if (filterMode !== "all") ok = x.decision === filterMode;
+    if (ok) filteredEntries.push({ x, idx });
+  });
+
+  left.innerHTML = `
+    <div class="card-title">
+      <span>🎯 雙盲文獻篩選卡</span>
+      <span class="status-pill pill-part">第 ${st.activeIdx + 1} / ${allPapers.length} 篇 · 已篩 ${asrStats.totalScreened} 篇</span>
+    </div>
+    ${renderTopModeTabs()}
+    ${renderRoundBar()}
+
+    <div class="chip-row" style="margin-bottom:10px;">
+      ${[
+        ["all", `全部 (${allPapers.length})`],
+        ["pending", `待篩選 (${nPend})`],
+        ["ha_diff", `人機分歧 (${haStats.disagreements})`],
+        ["conflict", `分歧/待定 (${nConflict})`],
+        ["include", `已納入 (${nInc})`],
+        ["exclude", `已排除 (${nExc})`],
+      ].map(([k, lbl]) => `<button class="chip-btn ${filterMode === k ? "on" : ""}" onclick="setSrFilterMode('${k}')">${lbl}</button>`).join("")}
+      <button class="chip-btn ${hlEnabled ? "on-teal" : ""}" style="margin-left:auto;" onclick="STATE.sr.s2.highlightKeywords=!(STATE.sr.s2.highlightKeywords!==false);saveState();renderSrStage2();" title="切換標題與摘要中 IC/EC 檢索關鍵詞的自動彩色高亮">🖍 關鍵詞高亮：${hlEnabled ? "開" : "關"}</button>
+    </div>
+
+    <div class="sec-box core-bar" style="padding:14px 16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap;">
+        <span class="status-pill pill-gray">${esc(p.id)} · ${esc(p.authors || "Unknown")} (${esc(p.year || "-")})${p.source ? ` · ${esc(p.source)}` : ""}</span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          ${p.inheritedFromRound ? `<span class="status-pill pill-teal" style="font-size:11px;">♻️ 沿用 ${esc(p.inheritedFromRound)} 判定</span>` : ""}
+          ${asrOn && pProb !== null && (!p.decision || p.decision === "pending") ? `<span class="status-pill ${pProb >= 65 ? "pill-done" : pProb >= 40 ? "pill-warn" : "pill-gray"}">⚡ 相關度 ${pProb}%${p.asreviewRank ? ` (#${p.asreviewRank})` : ""}</span>` : ""}
+          <span class="status-pill ${p.decision === "include" ? "pill-done" : p.decision === "exclude" ? "pill-todo" : p.decision === "maybe" ? "pill-warn" : "pill-gray"}">
+            ${p.decision === "include" ? `✓ 已納入${p.reason ? ` (${esc(p.reason)})` : ""}` : p.decision === "exclude" ? `✕ 已排除${p.reason ? ` (${esc(p.reason)})` : ""}` : p.decision === "maybe" ? `? 待定${p.reason ? ` (${esc(p.reason)})` : ""}` : "○ 待篩選"}
+          </span>
+          <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="STATE.sr.s2._editingPaperMeta=!STATE.sr.s2._editingPaperMeta;renderSrStage2();">${editingMeta ? "✕ 關閉編輯" : "✏️ 補充／編輯資料"}</button>
+        </div>
+      </div>
+
+      ${hlEnabled && hlGroups.length ? `
+      <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:11.2px;">
+        <span style="color:#64748b;font-weight:700;">命中標示：</span>
+        ${hlGroups.map(g => {
+          const hits = _hlHitsByGroup[g.id] ? Array.from(_hlHitsByGroup[g.id]).slice(0, 3) : [];
+          return `<span style="background:${hits.length ? g.color.bg : "#f1f5f9"};color:${hits.length ? g.color.fg : "#94a3b8"};border:1px solid ${hits.length ? g.color.bd : "#e2e8f0"};border-radius:999px;padding:1px 8px;font-weight:700;" title="${esc(g.text)}">${g.type === "exclude" && hits.length ? "⚠️ " : ""}${esc(g.id)}${hits.length ? ` · ${esc(hits.join(", "))}` : " · 未見"}</span>`;
+        }).join("")}
+      </div>` : ""}
+
+      <div style="font-size:15.8px;font-weight:800;color:#0f172a;margin-bottom:5px;line-height:1.4;">${titleHtml}</div>
+      ${p.journal || p.doi ? `<div style="font-size:11.8px;color:#64748b;margin-bottom:8px;">${esc(p.journal || "")}${p.doi ? ` · DOI: <a href="https://doi.org/${encodeURIComponent(p.doi)}" target="_blank" rel="noopener" style="color:#2563eb;text-decoration:underline;"><code>${esc(p.doi)}</code> ↗</a>` : ""}</div>` : ""}
+
+      ${editingMeta ? `
+      <div style="background:#f8fafc;border:1px solid #93c5fd;border-radius:8px;padding:10px 12px;margin-bottom:10px;">
+        <div style="font-size:12.2px;font-weight:800;color:#1e40af;margin-bottom:6px;">✏️ 補充／修正本篇文獻資料（補上摘要後將自動套用關鍵詞高亮與翻譯）</div>
+        <div style="margin-bottom:6px;">
+          <label class="field-label" style="margin-bottom:2px;">摘要（Abstract）</label>
+          <textarea id="srEditPaperAbs" rows="5" placeholder="請貼上或輸入本篇文獻的英文／中文摘要..." style="width:100%;font-size:12.6px;padding:6px 9px;border-radius:6px;border:1px solid #cbd5e1;line-height:1.5;">${esc(absRaw)}</textarea>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;margin-bottom:6px;">
+          <div><label class="field-label" style="margin-bottom:2px;">篇名（Title）</label><input id="srEditPaperTitle" type="text" value="${esc(p.title || "")}" style="width:100%;font-size:12px;padding:4px 7px;" /></div>
+          <div><label class="field-label" style="margin-bottom:2px;">年份</label><input id="srEditPaperYear" type="text" value="${esc(p.year || "")}" style="width:100%;font-size:12px;padding:4px 7px;" /></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:8px;">
+          <div><label class="field-label" style="margin-bottom:2px;">作者（Authors）</label><input id="srEditPaperAuthors" type="text" value="${esc(p.authors || "")}" style="width:100%;font-size:12px;padding:4px 7px;" /></div>
+          <div><label class="field-label" style="margin-bottom:2px;">期刊／來源（Journal）</label><input id="srEditPaperJournal" type="text" value="${esc(p.journal || "")}" style="width:100%;font-size:12px;padding:4px 7px;" /></div>
+          <div><label class="field-label" style="margin-bottom:2px;">DOI</label><input id="srEditPaperDoi" type="text" value="${esc(p.doi || "")}" style="width:100%;font-size:12px;padding:4px 7px;" /></div>
+        </div>
+        <div style="display:flex;gap:6px;justify-content:flex-end;">
+          <button class="btn btn-outline btn-sm" onclick="STATE.sr.s2._editingPaperMeta=false;renderSrStage2();">取消</button>
+          <button class="btn btn-primary btn-sm" onclick="saveSrPaperMetaEdit()">💾 儲存補充資料</button>
+        </div>
+      </div>` : `
+      <div style="font-size:13.6px;color:#1e293b;background:#fff;padding:12px 14px;border-radius:8px;border:1px solid #cbd5e1;line-height:1.65;max-height:260px;overflow:auto;">
+        ${absHtml}
+        ${!absRaw ? `<div style="margin-top:8px;"><button class="btn btn-outline btn-sm" style="font-size:11.6px;padding:3px 10px;" onclick="STATE.sr.s2._editingPaperMeta=true;renderSrStage2();">＋ 手動補充摘要／文獻資料</button></div>` : ""}
+      </div>`}
+
+      ${showTrans ? `
+      <div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:#f0fdfa;border:1px solid #99f6e4;line-height:1.6;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;">
+          <span style="font-size:11.6px;font-weight:800;color:#0f766e;">🌐 中文翻譯對照${p.zhModel ? `（${esc(p.zhModel)}）` : ""}</span>
+          <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="translateSrActivePaper(${st.activeIdx}, true)">🔄 重譯</button>
+        </div>
+        ${p._translating
+          ? `<div style="font-size:12.6px;color:#0f766e;">⏳ 正在翻譯標題與摘要...</div>`
+          : `
+            ${p._transErr ? `<div style="font-size:12.2px;color:#b91c1c;margin-bottom:${p.zhAbstract ? "6px" : "0"};">⚠️ 翻譯失敗：${esc(p._transErr)}</div>` : ""}
+            ${p.zhTitle ? `<div style="font-size:14.2px;font-weight:700;color:#0f172a;margin-bottom:4px;">${esc(p.zhTitle)}</div>` : ""}
+            ${p.zhAbstract ? `<div style="font-size:13.2px;color:#1e293b;max-height:220px;overflow:auto;">${esc(p.zhAbstract)}</div>` : (!p._transErr ? `<div style="font-size:12.6px;color:#64748b;">點擊右上角「重譯」載入中文對照</div>` : "")}
+          `}
+      </div>` : ""}
+
+      ${showAdvice ? `
+      <div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;line-height:1.58;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;">
+          <span style="font-size:11.6px;font-weight:800;color:#b45309;">💡 AI 輔助建議${p.aiAdvice && p.aiAdvice.modelUsed ? `（${esc(p.aiAdvice.modelUsed)}）` : ""}</span>
+          <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="fetchSrAiAdvice(${st.activeIdx}, true)">🔄 重新建議</button>
+        </div>
+        ${p._advising
+          ? `<div style="font-size:12.4px;color:#b45309;">⏳ 正在依 PICO 標準評估此篇文獻...</div>`
+          : p._adviceErr
+            ? `<div style="font-size:12.2px;color:#b91c1c;">⚠️ AI 建議失敗：${esc(p._adviceErr)}</div>`
+            : p.aiAdvice
+              ? `
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px;">
+                  <span class="status-pill ${p.aiAdvice.decision === "include" ? "pill-done" : p.aiAdvice.decision === "exclude" ? "pill-todo" : "pill-warn"}">
+                    ${p.aiAdvice.decision === "include" ? "✓ AI 建議納入" : p.aiAdvice.decision === "exclude" ? "✕ AI 建議排除" : "? AI 建議待定"}（信心度 ${p.aiAdvice.confidence}%）
+                  </span>
+                  ${p.aiAdvice.picoNote ? `<span style="font-size:11.6px;color:#92400e;">${esc(p.aiAdvice.picoNote)}</span>` : ""}
+                </div>
+                <div style="font-size:12.8px;color:#451a03;">${esc(p.aiAdvice.reason || "")}</div>
+              `
+              : `<div style="font-size:12.4px;color:#92400e;">點擊右上角「重新建議」取得 AI 輔助判讀。</div>`}
+      </div>` : ""}
+
+      ${p.notes ? `<div style="margin-top:9px;padding:7px 10px;border-radius:6px;background:#f8fafc;border-left:3px solid #64748b;font-size:12px;color:#334155;"><strong>📝 人工注記：</strong>${esc(p.notes)}</div>` : ""}
+
+      ${(p.aiDirect || p.aiA || p.aiB) ? `
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;font-size:11.8px;">
+        ${p.aiDirect ? `<span class="status-pill ${p.aiDirect === "include" ? "pill-done" : p.aiDirect === "exclude" ? "pill-todo" : "pill-warn"}" title="${esc(p.aiDirectReason || "")}">🤖 AI 直接篩選：${p.aiDirect === "include" ? "納入" : p.aiDirect === "exclude" ? "排除" : "待定"}</span>` : ""}
+        ${p.aiA ? `<span class="status-pill ${p.aiA === "include" ? "pill-done" : p.aiA === "exclude" ? "pill-todo" : "pill-warn"}" title="${esc(p.aiA_reason || "")}">AI 評委 A：${p.aiA === "include" ? "納入" : p.aiA === "exclude" ? "排除" : "待定"}</span>` : ""}
+        ${p.aiB ? `<span class="status-pill ${p.aiB === "include" ? "pill-done" : p.aiB === "exclude" ? "pill-todo" : "pill-warn"}" title="${esc(p.aiB_reason || "")}">AI 評委 B：${p.aiB === "include" ? "納入" : p.aiB === "exclude" ? "排除" : "待定"}</span>` : ""}
+      </div>` : ""}
+    </div>
+
+    <div class="sec-box" style="margin-top:10px;padding:10px 12px;background:#fff;border:1px solid #cbd5e1;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${listCollapsed ? "0" : "8px"};gap:6px;">
+        <span style="font-size:12.4px;font-weight:800;color:#0f172a;">📋 篩選結果清單 · ${esc(filterLabels[filterMode] || filterMode)}（共 ${filteredEntries.length} 篇，點擊任一筆立即切換）</span>
+        <button class="btn btn-outline btn-sm" style="padding:1px 8px;font-size:11px;" onclick="STATE.sr.s2._srListCollapsed=!STATE.sr.s2._srListCollapsed;renderSrStage2();">${listCollapsed ? "▸ 展開清單" : "▾ 收合清單"}</button>
+      </div>
+      ${listCollapsed ? "" : (filteredEntries.length ? `
+      <div style="max-height:240px;overflow:auto;border:1px solid #e2e8f0;border-radius:7px;">
+        <table class="data-table" style="margin:0;font-size:11.6px;">
+          <thead><tr><th style="width:36px;">#</th><th style="width:66px;">ID</th><th style="width:46px;">年份</th><th>篇名</th><th style="width:46px;">摘要</th><th style="width:118px;">判定／理由</th></tr></thead>
+          <tbody>
+            ${filteredEntries.map(({ x, idx }, pos) => {
+              const isCur = idx === st.activeIdx;
+              const hasAb = String(x.abstract || x.abs || "").trim().length > 10;
+              const decBadge = x.decision === "include"
+                ? `<span style="color:#059669;font-weight:700;">✓ 納入</span>`
+                : x.decision === "exclude"
+                  ? `<span style="color:#dc2626;font-weight:700;">✕ 排除</span>`
+                  : x.decision === "maybe"
+                    ? `<span style="color:#d97706;font-weight:700;">? 待定</span>`
+                    : `<span style="color:#64748b;">○ 待篩</span>`;
+              return `<tr onclick="STATE.sr.s2.activeIdx=${idx};STATE.sr.s2._editingPaperMeta=false;renderSrStage2();" style="cursor:pointer;${isCur ? "background:#eff6ff;font-weight:700;" : ""}">
+                <td>${pos + 1}</td>
+                <td><code>${esc(x.id || `R${idx + 1}`)}</code></td>
+                <td>${esc(x.year || "-")}</td>
+                <td title="${esc(x.title || "")}">${esc(String(x.title || "").slice(0, 72))}${String(x.title || "").length > 72 ? "…" : ""}</td>
+                <td style="text-align:center;">${hasAb ? '<span style="color:#059669;">✓</span>' : '<span style="color:#d97706;font-weight:700;">缺</span>'}</td>
+                <td title="${esc(x.reason || "")}">${decBadge}${x.reason ? `<span style="color:#64748b;font-size:10.6px;"> · ${esc(String(x.reason).slice(0, 14))}</span>` : ""}</td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>` : `<div style="font-size:12px;color:#64748b;padding:8px 4px;">目前「${esc(filterLabels[filterMode] || filterMode)}」分類下尚無文獻。</div>`)}
+    </div>`;
+
+  right.innerHTML = `
+    <div class="card-title">
+      <span>✓ 本篇快速決策</span>
+      <span class="status-pill ${window._SR_ASREVIEW_BUSY ? "pill-warn" : (asrOn ? (nInc >= 1 && nExc >= 1 ? "pill-done" : "pill-part") : "pill-gray")}">
+        ${window._SR_ASREVIEW_BUSY ? "⏳ ASReview 重排中..." : (asrOn ? (nInc >= 1 && nExc >= 1 ? "⚡ ASReview 主動排序：已啟用" : "⚡ ASReview 待啟動（需 1 納+1 排）") : "📋 順序篩選")}
+      </span>
+    </div>
+
+    <div class="sec-box emo-bar" style="padding:14px;">
+      <div style="display:flex;justify-content:space-between;font-size:11.8px;color:#475569;margin-bottom:6px;">
+        <span>進度：<strong>${asrStats.totalScreened} / ${allPapers.length}</strong>（${asrStats.progressPct}%）</span>
+        <span>納入 <strong style="color:#059669;">${nInc}</strong> · 排除 <strong style="color:#dc2626;">${nExc}</strong> · 待定 <strong style="color:#d97706;">${nMay}</strong></span>
+      </div>
+      <div style="height:6px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:12px;">
+        <div style="height:100%;width:${asrStats.progressPct}%;background:#0f766e;transition:width 0.25s;"></div>
+      </div>
+
+      <div class="opt-grid-3" style="margin-bottom:12px;">
+        <button class="opt-btn ${p.decision === "include" ? "active-green" : ""}" style="padding:12px 8px;" onclick="setSrDecision('include', STATE.sr.s2.papers[STATE.sr.s2.activeIdx].decision==='include' ? (STATE.sr.s2.papers[STATE.sr.s2.activeIdx].reason||'') : '')"><span class="t" style="font-size:14.2px;">✓ 納入</span><span class="d">可選下方納入理由</span></button>
+        <button class="opt-btn ${p.decision === "maybe" ? "active-amber" : ""}" style="padding:12px 8px;" onclick="setSrDecision('maybe', STATE.sr.s2.papers[STATE.sr.s2.activeIdx].decision==='maybe' ? (STATE.sr.s2.papers[STATE.sr.s2.activeIdx].reason||'') : '')"><span class="t" style="font-size:14.2px;">? 待定</span><span class="d">可選下方待定理由</span></button>
+        <button class="opt-btn ${p.decision === "exclude" ? "active-amber" : ""}" style="padding:12px 8px;${p.decision === "exclude" ? "border-color:#dc2626;background:#fef2f2;" : ""}" onclick="setSrDecision('exclude', STATE.sr.s2.papers[STATE.sr.s2.activeIdx].decision==='exclude' ? (STATE.sr.s2.papers[STATE.sr.s2.activeIdx].reason||'') : '')"><span class="t" style="font-size:14.2px;">✕ 排除</span><span class="d">可選下方排除理由</span></button>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+        <label class="field-label" style="margin:0;color:#047857;">✓ 快速納入理由（點擊即納入）：</label>
+        <button class="btn btn-outline btn-sm" style="padding:1px 7px;font-size:10.8px;" onclick="STATE.sr.s2._editingReasonTags=!STATE.sr.s2._editingReasonTags;renderSrStage2();">${editingReasons ? "✓ 完成編輯標籤" : "✏️ 新增／編輯理由"}</button>
+      </div>
+      <div class="chip-row" style="margin-bottom:8px;">
+        ${incReasons.map((r, ri) => `<span style="display:inline-flex;align-items:center;gap:2px;"><button class="chip-btn ${p.decision === "include" && p.reason === r ? "on" : ""}" style="${p.decision === "include" && p.reason === r ? "background:#059669;border-color:#059669;color:#fff;" : ""}" onclick="setSrDecision('include','${esc(r)}')">${esc(r)}</button>${editingReasons ? `<button title="刪除此標籤" onclick="removeSrReasonTag('include',${ri})" style="border:none;background:#fee2e2;color:#b91c1c;border-radius:999px;width:18px;height:18px;font-size:11px;cursor:pointer;line-height:1;">×</button>` : ""}</span>`).join("")}
+      </div>
+      ${editingReasons ? `
+      <div style="display:flex;gap:6px;margin-bottom:10px;">
+        <input id="srNewIncReason" type="text" placeholder="輸入新的納入理由標籤..." style="flex:1;font-size:11.8px;padding:4px 8px;" onkeydown="if(event.key==='Enter')addSrReasonTag('include');" />
+        <button class="btn btn-teal btn-sm" style="padding:3px 10px;font-size:11.2px;" onclick="addSrReasonTag('include')">＋ 新增納入理由</button>
+      </div>` : ""}
+
+      <label class="field-label" style="margin-bottom:4px;color:#b45309;">? 快速待定理由（點擊即標記待定）：</label>
+      <div class="chip-row" style="margin-bottom:8px;">
+        ${mayReasons.map((r, ri) => `<span style="display:inline-flex;align-items:center;gap:2px;"><button class="chip-btn ${p.decision === "maybe" && p.reason === r ? "on" : ""}" style="${p.decision === "maybe" && p.reason === r ? "background:#d97706;border-color:#d97706;color:#fff;" : ""}" onclick="setSrDecision('maybe','${esc(r)}')">${esc(r)}</button>${editingReasons ? `<button title="刪除此標籤" onclick="removeSrReasonTag('maybe',${ri})" style="border:none;background:#fee2e2;color:#b91c1c;border-radius:999px;width:18px;height:18px;font-size:11px;cursor:pointer;line-height:1;">×</button>` : ""}</span>`).join("")}
+      </div>
+      ${editingReasons ? `
+      <div style="display:flex;gap:6px;margin-bottom:10px;">
+        <input id="srNewMayReason" type="text" placeholder="輸入新的待定理由標籤（如：未取得摘要）..." style="flex:1;font-size:11.8px;padding:4px 8px;" onkeydown="if(event.key==='Enter')addSrReasonTag('maybe');" />
+        <button class="btn btn-outline btn-sm" style="padding:3px 10px;font-size:11.2px;border-color:#d97706;color:#b45309;" onclick="addSrReasonTag('maybe')">＋ 新增待定理由</button>
+      </div>` : ""}
+
+      <label class="field-label" style="margin-bottom:4px;color:#b91c1c;">✕ 快速排除理由（點擊即排除並計入 PRISMA）：</label>
+      <div class="chip-row" style="margin-bottom:8px;">
+        ${excReasons.map((r, ri) => `<span style="display:inline-flex;align-items:center;gap:2px;"><button class="chip-btn ${p.decision === "exclude" && p.reason === r ? "on" : ""}" onclick="setSrDecision('exclude','${esc(r)}')">${esc(r)}</button>${editingReasons ? `<button title="刪除此標籤" onclick="removeSrReasonTag('exclude',${ri})" style="border:none;background:#fee2e2;color:#b91c1c;border-radius:999px;width:18px;height:18px;font-size:11px;cursor:pointer;line-height:1;">×</button>` : ""}</span>`).join("")}
+      </div>
+      ${editingReasons ? `
+      <div style="display:flex;gap:6px;margin-bottom:10px;">
+        <input id="srNewExcReason" type="text" placeholder="輸入新的排除理由標籤..." style="flex:1;font-size:11.8px;padding:4px 8px;" onkeydown="if(event.key==='Enter')addSrReasonTag('exclude');" />
+        <button class="btn btn-rose btn-sm" style="padding:3px 10px;font-size:11.2px;" onclick="addSrReasonTag('exclude')">＋ 新增排除理由</button>
+      </div>` : ""}
+
+      <div style="margin-bottom:8px;">
+        <label class="field-label" style="margin-bottom:3px;">本篇自訂納入／待定／排除理由（可直接修改此篇專屬理由）：</label>
+        <input type="text" value="${esc(p.reason || "")}" placeholder="選點上方標籤，或直接輸入本篇專屬納入／待定／排除理由..." style="width:100%;font-size:12.2px;padding:5px 9px;" oninput="updateSrPaperReason(this.value)" />
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <label class="field-label" style="margin-bottom:3px;">📝 人工注記（Reviewer Notes，自動保存並匯出至 CSV）：</label>
+        <textarea rows="2" placeholder="記錄本篇審閱筆記（如樣本數、研究設計亮點、爭議點、全文萃取提醒）..." style="width:100%;font-size:12.2px;padding:6px 9px;border-radius:7px;border:1px solid #cbd5e1;resize:vertical;line-height:1.45;" oninput="updateSrPaperNotes(this.value)">${esc(p.notes || "")}</textarea>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;gap:8px;">
+        <button class="btn btn-outline btn-sm" style="flex:1;" onclick="stepSrFilteredPaper(-1)">← 上一篇</button>
+        <button class="btn btn-primary btn-sm" style="flex:1;" onclick="stepSrFilteredPaper(1)">下一篇 →</button>
+      </div>
+    </div>
+
+    <div class="sec-box" style="background:#f8fafc;border:1px solid #e2e8f0;padding:10px 12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.6px;color:#475569;margin-bottom:6px;">
+        <span>SAFE 連續排除：<strong>${asrStats.consecutiveExcludes} / ${asrStats.stoppingTarget}</strong>${asrStats.stoppingReached ? " · <strong style='color:#059669;'>✓ 可安全停止</strong>" : ""}</span>
+        <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="setSrStage3View('stats')">📊 看 ASReview 完整統計 →</button>
+      </div>
+      <div style="height:5px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:10px;">
+        <div style="height:100%;width:${Math.min(100, Math.round(100 * asrStats.consecutiveExcludes / Math.max(1, asrStats.stoppingTarget)))}%;background:${asrStats.stoppingReached ? "#059669" : "#2563eb"};"></div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        ${asrOn ? `<button class="btn btn-outline btn-sm" style="font-size:11.2px;" onclick="runSrAsreviewRank(false, true)">⚡ 重排跳最相關</button>` : ""}
+        <button class="btn btn-outline btn-sm" style="font-size:11.2px;" onclick="jumpToNextHumanAiDiff()">⚡ 人機分歧 (${haStats.disagreements})</button>
+        <button class="btn btn-outline btn-sm" style="font-size:11.2px;" onclick="setSrStage3View('setup')">⚙️ 修改設定</button>
+        <button class="btn btn-success btn-sm" style="font-size:11.2px;margin-left:auto;" onclick="exportSrScreeningCsv()">💾 匯出 CSV</button>
+      </div>
+    </div>
+    ${stageNavFooter(3)}`;
+
+  if (needsAutoTrans && BACKEND_ONLINE) {
+    setTimeout(() => translateSrActivePaper(st.activeIdx, false), 30);
+  }
+  if (needsAutoAdvice && BACKEND_ONLINE) {
+    setTimeout(() => fetchSrAiAdvice(st.activeIdx, false), 60);
+  }
+}
+
+function setSrStage3View(mode) {
+  STATE.sr.s2.viewMode = mode;
+  if (mode === "screen") STATE.sr.s2.setupDone = true;
+  saveState();
+  renderSrStage2();
+}
+
+function finishSrStage3Setup() {
+  STATE.sr.s2.setupDone = true;
+  STATE.sr.s2.viewMode = "screen";
+  saveState();
+  if (STATE.sr.s2.asreviewEnabled && BACKEND_ONLINE) {
+    runSrAsreviewRank(false, true);
+  } else {
+    renderSrStage2();
+  }
+}
+
+function _computeAsreviewLiveStats(papers, history, stopTarget, backendMeta) {
+  const seq = [];
+  if (Array.isArray(history) && history.length) {
+    history.forEach(h => {
+      const d = (h.decision || "").toLowerCase();
+      if (d === "include" || d === "exclude") seq.push(d);
+    });
+  } else {
+    (papers || []).forEach(x => {
+      const d = (x.decision || "").toLowerCase();
+      if (d === "include" || d === "exclude") seq.push(d);
+    });
+  }
+  const curve = [{ screened: 0, included: 0 }];
+  let cumInc = 0, lastRel = 0;
+  seq.forEach((d, i) => {
+    if (d === "include") { cumInc++; lastRel = i + 1; }
+    curve.push({ screened: i + 1, included: cumInc });
+  });
+  let consecExc = 0;
+  for (let i = seq.length - 1; i >= 0; i--) {
+    if (seq[i] === "exclude") consecExc++;
+    else break;
+  }
+  const nTotal = Math.max(1, (papers || []).length);
+  const nScreened = seq.length;
+  const recent = seq.slice(-10);
+  const recentHitRatePct = recent.length ? Math.round(1000 * recent.filter(d => d === "include").length / recent.length) / 10 : 0;
+  const precisionPct = nScreened ? Math.round(1000 * cumInc / nScreened) / 10 : 0;
+  const progressPct = Math.round(1000 * nScreened / nTotal) / 10;
+  const workSavedPct = Math.round(1000 * Math.max(0, nTotal - nScreened) / nTotal) / 10;
+  const areaAct = curve.slice(1).reduce((s, pt) => s + pt.included, 0);
+  const areaRnd = cumInc * (nScreened + 1) / 2;
+  const recallGainRatio = areaRnd > 0 ? Math.round((areaAct / areaRnd) * 100) / 100 : 1.0;
+  const effTarget = Math.max(5, Number(stopTarget || (backendMeta && backendMeta.stoppingTarget) || 30));
+  return {
+    discoveryCurve: curve,
+    decisionSequence: seq,
+    totalScreened: nScreened,
+    totalIncluded: cumInc,
+    lastRelevantStep: lastRel,
+    consecutiveExcludes: consecExc,
+    stoppingTarget: effTarget,
+    stoppingReached: consecExc >= effTarget && cumInc > 0,
+    precisionPct,
+    progressPct,
+    recentHitRatePct,
+    workSavedPct,
+    recallGainRatio,
+  };
+}
+
+function _renderAsreviewDensityBar(stats) {
+  const seq = (stats && stats.decisionSequence) || [];
+  if (!seq.length) {
+    return `<div class="preview-box" style="background:#fff;margin-top:8px;"><div style="font-size:12.2px;font-weight:800;color:#1e293b;margin-bottom:4px;">🟩 ASReview 篩選決策密度條帶（Decisions Density Bar）</div><div class="q-help">完成標註後將依篩選先後順序顯示每一篇的納入（綠）與排除（灰）分布，直觀檢視相關文獻是否已掏空。</div></div>`;
+  }
+  const W = 540, H = 34;
+  const barW = Math.max(2, W / seq.length);
+  const rects = seq.map((d, i) => {
+    const col = d === "include" ? "#10b981" : "#cbd5e1";
+    return `<rect x="${(i * barW).toFixed(2)}" y="2" width="${Math.max(1.5, barW - 0.5).toFixed(2)}" height="${H - 4}" fill="${col}"/>`;
+  }).join("");
+  return `
+    <div class="preview-box" style="background:#fff;margin-top:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px;flex-wrap:wrap;">
+        <span style="font-size:12.4px;font-weight:800;color:#1e293b;">🟩 ASReview 篩選決策密度條帶（左→右依篩選順序）</span>
+        <span style="font-size:11.2px;color:#475569;"><span style="color:#10b981;font-weight:800;">■ 納入</span> · <span style="color:#94a3b8;font-weight:800;">■ 排除</span> · 最後納入於第 #${stats.lastRelevantStep || 0} 篇</span>
+      </div>
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:34px;border-radius:6px;border:1px solid #e2e8f0;background:#f8fafc;">${rects}</svg>
+    </div>`;
+}
+
+function _computeHumanVsAiStats(papers) {
+  let hi_ai = 0, he_ae = 0, hi_ae = 0, he_ai = 0, aiScreenedCount = 0;
+  (papers || []).forEach(x => {
+    const hd = (x.decision || "").toLowerCase();
+    const ad = (x.aiDirect || "").toLowerCase();
+    if (ad === "include" || ad === "exclude" || ad === "maybe") aiScreenedCount++;
+    if ((hd === "include" || hd === "exclude") && (ad === "include" || ad === "exclude")) {
+      if (hd === "include" && ad === "include") hi_ai++;
+      else if (hd === "exclude" && ad === "exclude") he_ae++;
+      else if (hd === "include" && ad === "exclude") hi_ae++;
+      else he_ai++;
+    }
+  });
+  const n = hi_ai + he_ae + hi_ae + he_ai;
+  if (!n) return { pairedCount: 0, aiScreenedCount, agreementPct: null, kappa: null, disagreements: 0, hi_ai, he_ae, hi_ae, he_ai };
+  const po = (hi_ai + he_ae) / n;
+  const pHInc = (hi_ai + hi_ae) / n, pAInc = (hi_ai + he_ai) / n;
+  const pHExc = (he_ae + he_ai) / n, pAExc = (he_ae + hi_ae) / n;
+  const pe = pHInc * pAInc + pHExc * pAExc;
+  const kappa = pe >= 0.9999 ? (po >= 0.9999 ? 1.0 : 0.0) : Math.round(((po - pe) / (1 - pe)) * 1000) / 1000;
+  return {
+    pairedCount: n,
+    aiScreenedCount,
+    agreementPct: Math.round(po * 1000) / 10,
+    kappa,
+    disagreements: hi_ae + he_ai,
+    hi_ai, he_ae, hi_ae, he_ai,
+  };
+}
+
+function toggleSrAiAdvice(enabled) {
+  STATE.sr.s2.showAiAdvice = !!enabled;
+  saveState();
+  renderSrStage2();
+  if (enabled) {
+    fetchSrAiAdvice(STATE.sr.s2.activeIdx, false);
+  }
+}
+
+async function fetchSrAiAdvice(idx, force = false) {
+  const st = STATE.sr.s2;
+  const p = (st.papers || [])[idx];
+  if (!p) return;
+  if (!force && p.aiAdvice) return;
+  if (p._advising) return;
+  if (!BACKEND_ONLINE) {
+    p._adviceErr = "需要本機後端連線才能取得 AI 輔助建議";
+    renderSrStage2();
+    return;
+  }
+  const enabledModels = (STATE.settings && STATE.settings.models || []).filter(m => m.enabled);
+  const modelId = st.aiDirectModelId || st.modelAId || (enabledModels[0] && enabledModels[0].id) || "";
+  if (!modelId) {
+    p._adviceErr = "請先於「⚙ 設定 → 模型連線池」啟用至少一個模型";
+    renderSrStage2();
+    return;
+  }
+  const uiLang = (window.PsychAII18n && typeof window.PsychAII18n.getLang === "function") ? window.PsychAII18n.getLang() : (STATE.lang || "zh-CN");
+  const targetLang = uiLang === "zh-TW" ? "zh-TW" : "zh-CN";
+  p._advising = true;
+  p._adviceErr = "";
+  renderSrStage2();
+  try {
+    const st1 = STATE.sr.s1 || {};
+    const res = await apiPost("/api/sr/ai-advise", {
+      projectId: STATE.projectId,
+      record: p,
+      pico: { framework: st1.framework, P: st1.P, I: st1.I, C: st1.C, O: st1.O },
+      targetLang,
+      models: STATE.settings.models,
+      modelId,
+    });
+    p.aiAdvice = res.advice || null;
+    p._adviceErr = "";
+  } catch (e) {
+    p._adviceErr = e.message || String(e);
+  } finally {
+    p._advising = false;
+    saveState();
+    renderSrStage2();
+  }
+}
+
+async function runSrAiDirectScreen() {
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線才能執行 AI 直接篩選");
+  const st1 = STATE.sr.s1 || {};
+  const st2 = STATE.sr.s2;
+  const enabledModels = (STATE.settings && STATE.settings.models || []).filter(m => m.enabled);
+  const modelId = st2.aiDirectModelId || st2.modelAId || (enabledModels[0] && enabledModels[0].id) || "";
+  if (!modelId) return toast("⚠️ 請先於「⚙ 設定 → 模型連線池」啟用至少一個模型");
+  const limit = Number(st2.aiDirectLimit || 20);
+  startLiveStatus("AI 直接篩選與人機比對中", [
+    { ms: 0, msg: `正在由 AI 獨立篩選最多 ${limit} 篇文獻（不覆蓋人工判定）...` },
+    { ms: 4000, msg: "正在計算人工 vs. AI 一致率與 Cohen's κ..." },
+  ]);
+  try {
+    const res = await apiPost("/api/sr/ai-direct-screen", {
+      projectId: STATE.projectId,
+      pico: { framework: st1.framework, P: st1.P, I: st1.I, C: st1.C, O: st1.O },
+      records: st2.papers || [],
+      models: STATE.settings.models,
+      modelId,
+      limit,
+    });
+    st2.papers = res.records || st2.papers;
+    saveState();
+    renderSrStage2();
+    const cmp = res.comparison || {};
+    const msg = cmp.pairedCount > 0
+      ? `AI 直接篩選完成（本批 ${res.screenedNow} 篇）！人機比對 ${cmp.pairedCount} 篇：一致率 ${cmp.agreementPct}%，κ = ${cmp.kappa}，分歧 ${cmp.disagreements} 篇`
+      : `AI 直接篩選完成（本批 ${res.screenedNow} 篇）！您可開始人工判定，系統將即時計算人機一致率與 κ`;
+    finishLiveStatus(true, msg);
+    toast(`🤖 ${msg}`);
+  } catch (e) {
+    finishLiveStatus(false, `AI 直接篩選失敗：${e.message}`);
+    toast(`❌ AI 直接篩選失敗：${e.message}`);
+  }
+}
+
+function jumpToNextHumanAiDiff() {
+  const papers = STATE.sr.s2.papers || [];
+  const start = (STATE.sr.s2.activeIdx + 1) % Math.max(1, papers.length);
+  for (let offset = 0; offset < papers.length; offset++) {
+    const idx = (start + offset) % papers.length;
+    const x = papers[idx];
+    if ((x.decision === "include" || x.decision === "exclude") && (x.aiDirect === "include" || x.aiDirect === "exclude") && x.decision !== x.aiDirect) {
+      STATE.sr.s2.activeIdx = idx;
+      renderSrStage2();
+      return toast(`⚡ 已跳至人機分歧文獻 ${x.id}（人工：${x.decision} vs. AI：${x.aiDirect}）`);
+    }
+  }
+  toast("✓ 目前沒有人機分歧文獻");
+}
+
+async function importSrStage3Files(fileList, autoIncludeForFullText = false) {
+  if (!fileList || !fileList.length) return;
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線才能解析並匯入書目檔");
+  const filesPayload = [];
+  for (const f of Array.from(fileList)) {
+    const b64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("讀取檔案失敗"));
+      reader.readAsDataURL(f);
+    });
+    filesPayload.push({ name: f.name, contentBase64: b64 });
+  }
+  try {
+    const res = await apiPost("/api/sr/import", {
+      projectId: STATE.projectId,
+      existingRecords: STATE.sr.s2.papers || [],
+      files: filesPayload,
+    });
+    const recs = res.records || [];
+    const roundObj = _commitSrRoundBatch(recs, STATE.sr.s1.nextRoundName);
+    if (autoIncludeForFullText) {
+      recs.forEach(r => {
+        if (!r.decision || r.decision === "pending") {
+          r.decision = "include";
+          r.reason = r.reason || "已於外部完成摘要篩選（直接進入全文篩選）";
+        }
+      });
+      STATE.sr.s2.viewMode = "fulltext";
+      STATE.sr.s2.setupDone = true;
+      STATE.sr.s2.ftActivePos = 0;
+    }
+    STATE.sr.s2.papers = recs;
+    STATE.sr.s2.activeIdx = 0;
+    saveState();
+    renderSrStage2();
+    toast(autoIncludeForFullText
+      ? `📥 已匯入 ${res.importedNow} 筆候選文獻並直接進入全文篩選（共 ${recs.length} 篇）！`
+      : `📥 已匯入 ${res.importedNow} 筆文獻，合併去重後共 ${recs.length} 篇！`);
+  } catch (e) {
+    toast(`❌ 書目匯入失敗：${e.message}`);
+  }
+}
+
+async function importSrStage3LocalPath(autoIncludeForFullText = false) {
+  const inp = document.getElementById(autoIncludeForFullText ? "sr3LocalFtImportPath" : "sr3LocalImportPath");
+  const pStr = (inp && inp.value || "").trim();
+  if (!pStr) return toast("⚠️ 請先輸入本機書目檔路徑");
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線才能讀取本機書目檔");
+  try {
+    const res = await apiPost("/api/sr/import", {
+      projectId: STATE.projectId,
+      existingRecords: STATE.sr.s2.papers || [],
+      localPaths: [pStr],
+    });
+    const recs = res.records || [];
+    const roundObj = _commitSrRoundBatch(recs, STATE.sr.s1.nextRoundName);
+    if (autoIncludeForFullText) {
+      recs.forEach(r => {
+        if (!r.decision || r.decision === "pending") {
+          r.decision = "include";
+          r.reason = r.reason || "已於外部完成摘要篩選（直接進入全文篩選）";
+        }
+      });
+      STATE.sr.s2.viewMode = "fulltext";
+      STATE.sr.s2.setupDone = true;
+      STATE.sr.s2.ftActivePos = 0;
+    }
+    STATE.sr.s2.papers = recs;
+    STATE.sr.s2.activeIdx = 0;
+    saveState();
+    renderSrStage2();
+    toast(autoIncludeForFullText
+      ? `📥 已從本機匯入 ${res.importedNow} 筆文獻並直接進入全文篩選！`
+      : `📥 已從本機匯入 ${res.importedNow} 筆文獻，合併去重後共 ${recs.length} 篇！`);
+  } catch (e) {
+    toast(`❌ 本機書目匯入失敗：${e.message}`);
+  }
+}
+
+function toggleSrTranslation(enabled) {
+  if (!enabled) {
+    stopSrBatchTranslation();
+    STATE.sr.s2.showTranslation = false;
+    saveState();
+    renderSrStage2();
+    return;
+  }
+  const papers = (STATE.sr.s2 && STATE.sr.s2.papers) || [];
+  const untransCount = papers.filter(x => !x.zhAbstract).length;
+  if (untransCount <= 1) {
+    STATE.sr.s2.showTranslation = true;
+    STATE.sr.s2.translateMode = "single";
+    saveState();
+    renderSrStage2();
+    translateSrActivePaper(STATE.sr.s2.activeIdx, false);
+    return;
+  }
+  openSrTranslateModeModal(untransCount, papers.length);
+}
+
+function openSrTranslateModeModal(untransCount, totalCount) {
+  let modal = document.getElementById("srTranslateModeModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "srTranslateModeModal";
+    modal.style.cssText = "display:none;position:fixed;inset:0;background:rgba(15,23,42,.52);z-index:9996;align-items:center;justify-content:center;padding:16px;";
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeSrTranslateModeModal(true);
+    });
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = `
+    <div style="background:#fff;border-radius:14px;max-width:480px;width:100%;box-shadow:0 24px 60px rgba(15,23,42,.3);overflow:hidden;">
+      <div style="padding:14px 18px;background:#f0fdfa;border-bottom:1px solid #99f6e4;display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:15px;font-weight:800;color:#0f766e;">🌐 請選擇中文翻譯模式</span>
+        <button class="btn btn-outline btn-sm" onclick="closeSrTranslateModeModal(true)">✕ 取消</button>
+      </div>
+      <div style="padding:16px 18px;display:grid;gap:10px;">
+        <div style="font-size:13px;color:#334155;line-height:1.55;">
+          目前共有 <b>${totalCount}</b> 篇文獻，其中 <b>${untransCount}</b> 篇尚未翻譯。您希望以哪種方式進行 AI 翻譯？
+        </div>
+        <button class="opt-btn active-green" style="text-align:left;padding:12px 14px;" onclick="startSrTranslationWithMode('single')">
+          <span class="t">📖 逐篇即時翻譯（推薦・省時省額度）</span>
+          <span class="d">每次切換看到該篇文章時才自動翻譯，翻譯過的會自動快取保留。</span>
+        </button>
+        <button class="opt-btn" style="text-align:left;padding:12px 14px;border-color:#0d9488;background:#f0fdfa;" onclick="startSrTranslationWithMode('all')">
+          <span class="t">⚡ 一次完成全部翻譯（共 ${untransCount} 篇）</span>
+          <span class="d">背景依序批次翻譯所有未翻譯文獻，已翻譯成果即時存檔，過程隨時可按「停止」。</span>
+        </button>
+      </div>
+    </div>`;
+  modal.style.display = "flex";
+}
+
+function closeSrTranslateModeModal(revertCheckbox = false) {
+  const modal = document.getElementById("srTranslateModeModal");
+  if (modal) modal.style.display = "none";
+  if (revertCheckbox) {
+    STATE.sr.s2.showTranslation = false;
+    saveState();
+    renderSrStage2();
+  }
+}
+
+function startSrTranslationWithMode(mode) {
+  closeSrTranslateModeModal(false);
+  STATE.sr.s2.showTranslation = true;
+  STATE.sr.s2.translateMode = mode === "all" ? "all" : "single";
+  saveState();
+  renderSrStage2();
+  if (mode === "all") {
+    translateAllSrPapers();
+  } else {
+    translateSrActivePaper(STATE.sr.s2.activeIdx, false);
+  }
+}
+
+function stopSrBatchTranslation() {
+  if (window._SR_BATCH_TRANS_RUNNING) {
+    window._SR_BATCH_TRANS_ABORT = true;
+    toast("⏹ 正在停止批次翻譯（當前這篇完成後即停止，已翻成果會全部保留）...");
+  }
+}
+
+async function translateAllSrPapers() {
+  if (window._SR_BATCH_TRANS_RUNNING) return;
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線才能進行批次翻譯");
+  const st = STATE.sr.s2;
+  const papers = st.papers || [];
+  const enabledModels = (STATE.settings && STATE.settings.models || []).filter(m => m.enabled);
+  const modelId = st.translateModelId || (STATE.settings.roles && STATE.settings.roles.translator) || st.modelAId || (enabledModels[0] && enabledModels[0].id) || "";
+  if (!modelId) return toast("⚠️ 請先於「⚙ 設定 → 模型連線池」啟用至少一個模型");
+
+  const todoIdxs = [];
+  // Translate active paper first so the user immediately sees the current card translated
+  if (papers[st.activeIdx] && !papers[st.activeIdx].zhAbstract) todoIdxs.push(st.activeIdx);
+  papers.forEach((p, idx) => {
+    if (idx !== st.activeIdx && !p.zhAbstract) todoIdxs.push(idx);
+  });
+  if (!todoIdxs.length) return toast("✓ 所有文獻均已完成中文翻譯！");
+
+  st.translateMode = "all";
+  window._SR_BATCH_TRANS_RUNNING = true;
+  window._SR_BATCH_TRANS_ABORT = false;
+  window._SR_BATCH_TRANS_PROG = `0/${todoIdxs.length}`;
+  renderSrStage2();
+  startLiveStatus("批次翻譯文獻摘要", [{ ms: 0, msg: `準備依序翻譯 ${todoIdxs.length} 篇文獻（隨時可點「停止批次」）...` }]);
+
+  const uiLang = (window.PsychAII18n && typeof window.PsychAII18n.getLang === "function") ? window.PsychAII18n.getLang() : (STATE.lang || "zh-CN");
+  const targetLang = uiLang === "zh-TW" ? "zh-TW" : "zh-CN";
+  let done = 0;
+  let failed = 0;
+
+  try {
+    for (const idx of todoIdxs) {
+      if (window._SR_BATCH_TRANS_ABORT) break;
+      const p = papers[idx];
+      if (!p || p.zhAbstract) continue;
+      p._translating = true;
+      p._transErr = "";
+      window._SR_BATCH_TRANS_PROG = `${done}/${todoIdxs.length}`;
+      if (idx === st.activeIdx) renderSrStage2();
+      try {
+        const res = await apiPost("/api/sr/translate-record", {
+          projectId: STATE.projectId,
+          doi: p.doi || "",
+          title: p.title || "",
+          abstract: p.abstract || p.abs || "",
+          targetLang,
+          models: STATE.settings.models,
+          modelId,
+        });
+        p.zhTitle = res.zhTitle || "";
+        p.zhAbstract = res.zhAbstract || "";
+        p.zhModel = res.modelUsed || "";
+        p._transErr = "";
+        done += 1;
+      } catch (e) {
+        p._transErr = e.message || String(e);
+        failed += 1;
+      } finally {
+        p._translating = false;
+        window._SR_BATCH_TRANS_PROG = `${done}/${todoIdxs.length}`;
+        if (done % 3 === 0 || idx === st.activeIdx) {
+          saveState();
+          renderSrStage2();
+        }
+      }
+    }
+  } finally {
+    const aborted = Boolean(window._SR_BATCH_TRANS_ABORT);
+    window._SR_BATCH_TRANS_RUNNING = false;
+    window._SR_BATCH_TRANS_ABORT = false;
+    window._SR_BATCH_TRANS_PROG = "";
+    saveState();
+    renderSrStage2();
+    const summary = aborted
+      ? `已停止批次翻譯：已完成 ${done} / ${todoIdxs.length} 篇${failed ? `（失敗 ${failed} 篇）` : ""}，成果已自動存檔`
+      : `批次翻譯完成：成功 ${done} 篇${failed ? `，失敗 ${failed} 篇` : ""}`;
+    finishLiveStatus(failed === 0, summary);
+    toast(aborted ? `⏹ ${summary}` : `🌐 ${summary}`);
+  }
+}
+
+function _renderTranslationModelOptions(selectedId, enabledModels) {
+  const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const freeOpts = [
+    ["free_auto_mt", "🆓 免費自動路由（大陸直連 MyMemory ⇄ Google · 免 Key）"],
+    ["free_mymemory_mt", "🆓 MyMemory 公共翻譯（中國大陸直連 · 免 Key）"],
+    ["free_google_mt", "🆓 Google Translate（免費高速 · 免 Key）"],
+  ];
+  const freeHtml = `<optgroup label="🆓 免費免 Key 翻譯引擎（零費用）">${freeOpts.map(([id, lbl]) => `<option value="${id}" ${selectedId === id ? "selected" : ""}>${esc(lbl)}</option>`).join("")}</optgroup>`;
+  const llmHtml = (enabledModels && enabledModels.length)
+    ? `<optgroup label="🤖 已啟用大語言模型（高階學術潤飾）">${enabledModels.map(m => `<option value="${esc(m.id)}" ${selectedId === m.id ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</optgroup>`
+    : "";
+  return freeHtml + llmHtml;
+}
+
+async function translateSrActivePaper(idx, force = false) {
+  const st = STATE.sr.s2;
+  const papers = st.papers || [];
+  const p = papers[idx];
+  if (!p) return;
+  if (!force && (p.zhAbstract || p.zhTitle || p._transDone)) return;
+  if (p._translating) return;
+  if (!BACKEND_ONLINE) {
+    p._transErr = "需要本機後端連線才能進行翻譯";
+    renderSrStage2();
+    return;
+  }
+  const enabledModels = (STATE.settings && STATE.settings.models || []).filter(m => m.enabled);
+  const modelId = st.translateModelId || (STATE.settings.roles && STATE.settings.roles.translator) || st.modelAId || (enabledModels[0] && enabledModels[0].id) || "free_auto_mt";
+  const uiLang = (window.PsychAII18n && typeof window.PsychAII18n.getLang === "function") ? window.PsychAII18n.getLang() : (STATE.lang || "zh-CN");
+  const targetLang = uiLang === "zh-TW" ? "zh-TW" : "zh-CN";
+  p._translating = true;
+  p._transErr = "";
+  renderSrStage2();
+  try {
+    const payload = {
+      projectId: STATE.projectId,
+      doi: p.doi || "",
+      title: p.title || "",
+      abstract: p.abstract || p.abs || "",
+      targetLang,
+      force: !!force,
+      models: STATE.settings.models,
+      modelId,
+    };
+    let res;
+    try {
+      res = await apiPost("/api/sr/translate-record", payload);
+    } catch (e1) {
+      if (/failed to fetch|networkerror|load failed/i.test(String(e1 && e1.message || e1))) {
+        await new Promise(r => setTimeout(r, 1200));
+        res = await apiPost("/api/sr/translate-record", payload);
+      } else {
+        throw e1;
+      }
+    }
+    p.zhTitle = res.zhTitle || "";
+    p.zhAbstract = res.zhAbstract || ((p.abstract || p.abs || "").trim() ? "" : "（此篇原文未提供摘要，僅翻譯標題）");
+    p.zhModel = res.modelUsed || "";
+    p._transDone = true;
+    p._transErr = "";
+  } catch (e) {
+    const rawMsg = e && e.message ? e.message : String(e);
+    p._transErr = /failed to fetch|networkerror|load failed/i.test(rawMsg)
+      ? "本機後端暫無回應（可能正在重載或已關閉），請稍候 2 秒再點「重譯」，或確認後端視窗仍在運行。"
+      : rawMsg;
+  } finally {
+    p._translating = false;
+    saveState();
+    renderSrStage2();
+  }
+}
+
+function _renderAsreviewDiscoveryCard(meta, totalN) {
+  const curve = (meta && meta.discoveryCurve) || [{ screened: 0, included: 0 }];
+  const maxX = Math.max(5, totalN || 10, curve[curve.length - 1].screened || 1);
+  const maxY = Math.max(1, curve[curve.length - 1].included || 1);
+  const W = 560, H = 128, padL = 42, padR = 16, padT = 16, padB = 26;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const pts = curve.map(pt => {
+    const x = padL + (pt.screened / maxX) * plotW;
+    const y = padT + plotH - (pt.included / maxY) * plotH;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+  const consec = meta ? meta.consecutiveExcludes : 0;
+  const target = meta ? meta.stoppingTarget : 30;
+  const pct = Math.min(100, Math.round((consec / Math.max(1, target)) * 100));
+  const reached = !!(meta && meta.stoppingReached);
+  return `
+    <div class="preview-box" style="background:#fff;margin-top:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;flex-wrap:wrap;">
+        <span style="font-size:12.5px;font-weight:800;color:#1e3a8a;">⚡ ASReview 累計納入發現曲線（Discovery Curve）</span>
+        <span style="font-size:11.5px;font-weight:700;color:${reached ? "#059669" : "#475569"};">已篩 ${curve[curve.length - 1].screened} 篇 · 累計納入 ${curve[curve.length - 1].included} 篇</span>
+      </div>
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;">
+        <line x1="${padL}" y1="${padT + plotH}" x2="${padL + plotW}" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1.2"/>
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1.2"/>
+        <line x1="${padL}" y1="${padT + plotH}" x2="${padL + plotW}" y2="${padT}" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 4"/>
+        <polyline fill="none" stroke="#2563eb" stroke-width="2.4" points="${pts}"/>
+        <text x="${padL + plotW / 2}" y="${H - 5}" text-anchor="middle" font-size="10.5" fill="#64748b">已篩選文獻數 (Screened Records)</text>
+        <text x="12" y="${padT + plotH / 2}" text-anchor="middle" font-size="10.5" fill="#64748b" transform="rotate(-90 12 ${padT + plotH / 2})">累計納入</text>
+      </svg>
+      <div style="margin-top:4px;">
+        <div style="display:flex;justify-content:space-between;font-size:11.2px;color:#475569;margin-bottom:3px;">
+          <span>SAFE 停止規則進度（連續排除 ${consec} / ${target} 篇）</span>
+          <span style="font-weight:700;color:${reached ? "#059669" : "#2563eb"};">${reached ? "✓ 已達建議停止閾值" : `${pct}%`}</span>
+        </div>
+        <div style="height:6px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+          <div style="height:100%;width:${pct}%;background:${reached ? "#059669" : "#2563eb"};transition:width 0.25s;"></div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function toggleSrAsreviewMode(enable) {
+  STATE.sr.s2.asreviewEnabled = !!enable;
+  saveState();
+  if (enable) {
+    runSrAsreviewRank(false, true);
+  } else {
+    renderSrStage2();
+    toast("📋 已切換回順序瀏覽模式");
+  }
+}
+
+async function runSrAsreviewRank(useAiPriors = false, jumpToTop = true) {
+  if (!BACKEND_ONLINE) {
+    renderSrStage2();
+    return toast("⚠️ 需要本機後端連線才能執行 ASReview 主動學習排序");
+  }
+  const st = STATE.sr.s2;
+  window._SR_ASREVIEW_BUSY = true;
+  renderSrStage2();
+  try {
+    const res = await apiPost("/api/sr/asreview-rank", {
+      projectId: STATE.projectId,
+      records: st.papers || [],
+      model: st.asreviewModel || "nb",
+      useAiPriors: !!useAiPriors,
+      screeningHistory: st.screeningHistory || [],
+      stoppingTarget: Number(st.asreviewStoppingTarget || 30),
+    });
+    st.papers = res.records || st.papers;
+    st.asreviewMeta = {
+      ready: !!res.ready,
+      model: res.model,
+      consecutiveExcludes: res.consecutiveExcludes || 0,
+      stoppingTarget: res.stoppingTarget || 30,
+      stoppingReached: !!res.stoppingReached,
+      discoveryCurve: res.discoveryCurve || [],
+      topSuggestions: res.topSuggestions || [],
+    };
+    if (res.ready) {
+      window._SR_ASREVIEW_BUSY = false;
+      st.asreviewEnabled = true;
+      if (jumpToTop && typeof res.nextIdx === "number" && res.nextIdx >= 0 && res.nextIdx < st.papers.length) {
+        st.activeIdx = res.nextIdx;
+      }
+      saveState();
+      renderSrStage2();
+      const pct = typeof res.nextProb === "number" ? `${Math.round(res.nextProb * 1000) / 10}%` : "";
+      if (res.stoppingReached) {
+        toast(`✅ 已達 SAFE 停止閾值（連續排除 ${res.consecutiveExcludes} 篇），可考慮結束初篩！`);
+      } else if (jumpToTop) {
+        toast(`⚡ ASReview 已重排 ${res.rankedCount} 篇待篩選文獻，已跳至最相關篇（相關度 ${pct}）`);
+      }
+    } else {
+      window._SR_ASREVIEW_BUSY = false;
+      saveState();
+      renderSrStage2();
+      toast(`ℹ️ ${res.reason || "請先標註至少 1 篇納入與 1 篇排除作為先驗知識"}`);
+    }
+  } catch (e) {
+    window._SR_ASREVIEW_BUSY = false;
+    renderSrStage2();
+    toast(`❌ ASReview 排序失敗：${e.message}`);
+  } finally {
+    window._SR_ASREVIEW_BUSY = false;
+  }
+}
+
+function copySrActiveQuery() {
+  const st = STATE.sr.s1;
+  const queries = _buildSrQueriesClient(st);
+  const txt = queries[st.querySyntaxTab || "master"] || queries.master;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => toast("📋 已複製檢索式，可直接貼到資料庫官網搜尋！"));
+  } else {
+    toast("📋 請直接選取上方黑色區塊內的檢索式複製");
+  }
+}
+
+function setSrFilterMode(mode) {
+  STATE.sr.s2.filterMode = mode;
+  STATE.sr.s2._editingPaperMeta = false;
+  const papers = STATE.sr.s2.papers || [];
+  const idx = papers.findIndex(x => {
+    if (mode === "all") return true;
+    if (mode === "pending") return !x.decision || x.decision === "pending";
+    if (mode === "conflict") return (x.aiA && x.aiB && x.aiA !== x.aiB) || x.decision === "maybe";
+    if (mode === "ha_diff") return (x.decision === "include" || x.decision === "exclude") && (x.aiDirect === "include" || x.aiDirect === "exclude") && x.decision !== x.aiDirect;
+    return x.decision === mode;
+  });
+  if (idx >= 0) STATE.sr.s2.activeIdx = idx;
+  saveState();
+  renderSrStage2();
+}
+
+function stepSrFilteredPaper(delta) {
+  const st = STATE.sr.s2;
+  const papers = st.papers || [];
+  if (!papers.length) return;
+  st._editingPaperMeta = false;
+  const mode = st.filterMode || "all";
+  if (mode === "all") {
+    st.activeIdx = (st.activeIdx + delta + papers.length) % papers.length;
+    renderSrStage2();
+    return;
+  }
+  const indices = [];
+  papers.forEach((x, idx) => {
+    let ok = false;
+    if (mode === "pending") ok = !x.decision || x.decision === "pending";
+    else if (mode === "conflict") ok = (x.aiA && x.aiB && x.aiA !== x.aiB) || x.decision === "maybe";
+    else if (mode === "ha_diff") ok = (x.decision === "include" || x.decision === "exclude") && (x.aiDirect === "include" || x.aiDirect === "exclude") && x.decision !== x.aiDirect;
+    else ok = x.decision === mode;
+    if (ok) indices.push(idx);
+  });
+  if (!indices.length) return;
+  const pos = indices.indexOf(st.activeIdx);
+  if (pos < 0) {
+    st.activeIdx = indices[0];
+  } else {
+    st.activeIdx = indices[(pos + delta + indices.length) % indices.length];
+  }
+  renderSrStage2();
+}
+
+function saveSrPaperMetaEdit() {
+  const st = STATE.sr.s2;
+  const p = (st.papers || [])[st.activeIdx];
+  if (!p) return;
+  const oldAbs = String(p.abstract || p.abs || "").trim();
+  const newAbs = String((document.getElementById("srEditPaperAbs") || {}).value || "").trim();
+  const newTitle = String((document.getElementById("srEditPaperTitle") || {}).value || "").trim();
+  const newYear = String((document.getElementById("srEditPaperYear") || {}).value || "").trim();
+  const newAuthors = String((document.getElementById("srEditPaperAuthors") || {}).value || "").trim();
+  const newJournal = String((document.getElementById("srEditPaperJournal") || {}).value || "").trim();
+  const newDoi = String((document.getElementById("srEditPaperDoi") || {}).value || "").trim();
+
+  if (newTitle) p.title = newTitle;
+  p.year = newYear;
+  p.authors = newAuthors;
+  p.journal = newJournal;
+  p.doi = newDoi;
+  p.abstract = newAbs;
+  p.abs = newAbs;
+  if (newAbs !== oldAbs) {
+    // Clear stale translation so newly pasted abstract translates automatically
+    p.zhAbstract = "";
+    p._transDone = false;
+    p._transErr = "";
+  }
+  st._editingPaperMeta = false;
+  _syncSrDecisionLedger(p);
+  saveState();
+  renderSrStage2();
+  toast("💾 已儲存補充的文獻摘要與資料！");
+}
+
+function addSrReasonTag(kind) {
+  const st = STATE.sr.s2;
+  const inpId = kind === "include" ? "srNewIncReason" : kind === "maybe" ? "srNewMayReason" : "srNewExcReason";
+  const inp = document.getElementById(inpId);
+  const val = (inp && inp.value || "").trim();
+  if (!val) return toast("⚠️ 請先輸入理由名稱");
+  const key = kind === "include" ? "includeReasons" : kind === "maybe" ? "maybeReasons" : "excludeReasons";
+  if (!Array.isArray(st[key])) st[key] = [];
+  if (!st[key].includes(val)) st[key].push(val);
+  saveState();
+  renderSrStage2();
+  const lbl = kind === "include" ? "納入" : kind === "maybe" ? "待定" : "排除";
+  toast(`✓ 已新增${lbl}理由：「${val}」`);
+}
+
+function removeSrReasonTag(kind, idx) {
+  const st = STATE.sr.s2;
+  const key = kind === "include" ? "includeReasons" : kind === "maybe" ? "maybeReasons" : "excludeReasons";
+  if (!Array.isArray(st[key]) || idx < 0 || idx >= st[key].length) return;
+  st[key].splice(idx, 1);
+  saveState();
+  renderSrStage2();
+}
+
+function updateSrPaperReason(val) {
+  const p = (STATE.sr.s2.papers || [])[STATE.sr.s2.activeIdx];
+  if (!p) return;
+  p.reason = val;
+  _syncSrDecisionLedger(p);
+  saveState();
+}
+
+function updateSrPaperNotes(val) {
+  const p = (STATE.sr.s2.papers || [])[STATE.sr.s2.activeIdx];
+  if (!p) return;
+  p.notes = val;
+  _syncSrDecisionLedger(p);
+  saveState();
+}
+
+async function bindSrFullTextPdf(origIdx, pdfPath) {
+  const p = (STATE.sr.s2.papers || [])[origIdx];
+  if (!p) return;
+  const clean = String(pdfPath || "").trim();
+  if (!clean) return toast("⚠️ 請選擇或貼上有效的 PDF 路徑");
+  p.pdfPath = clean;
+  p._ftPage = 1;
+  saveState();
+  if (BACKEND_ONLINE) {
+    try {
+      const info = await apiPost("/api/reader/page-info", { filePath: clean, pageNum: 1 });
+      p._ftPageCount = info.pageCount || 1;
+      const saved = info.savedNotes;
+      if (saved && saved.pages && saved.pages["1"] && saved.pages["1"].text) {
+        p._ftTransText = saved.pages["1"].text;
+        p._ftTransLabel = `${saved.pages["1"].label || "第 1 頁"}${info.globalCacheHit ? " · ⚡ 全域快取命中" : ""}`;
+      } else if (saved && saved.translatedText) {
+        p._ftTransText = saved.translatedText;
+        p._ftTransLabel = `${saved.translatedPagesLabel || ""}${info.globalCacheHit ? " · ⚡ 全域快取命中" : ""}`;
+      } else {
+        p._ftTransText = "";
+        p._ftTransLabel = "";
+      }
+      if (info.globalCacheHit) toast("⚡ 此篇 PDF 已命中全域翻譯快取，無須重複翻譯！");
+    } catch (e) {
+      toast(`⚠️ 無法讀取 PDF 資訊：${e.message}`);
+    }
+  }
+  saveState();
+  renderSrStage2();
+}
+
+async function changeSrFtPage(origIdx, newPage) {
+  const p = (STATE.sr.s2.papers || [])[origIdx];
+  if (!p || !p.pdfPath) return;
+  p._ftPage = Math.max(1, Number(newPage || 1));
+  if (BACKEND_ONLINE) {
+    try {
+      const info = await apiPost("/api/reader/page-info", { filePath: p.pdfPath, pageNum: p._ftPage });
+      p._ftPageCount = info.pageCount || p._ftPageCount || 1;
+      const pgKey = String(p._ftPage);
+      if (info.savedNotes && info.savedNotes.pages && info.savedNotes.pages[pgKey] && info.savedNotes.pages[pgKey].text) {
+        p._ftTransText = info.savedNotes.pages[pgKey].text;
+        p._ftTransLabel = `${info.savedNotes.pages[pgKey].label || `第 ${p._ftPage} 頁`} · ⚡ 快取命中`;
+      } else {
+        p._ftTransText = "";
+        p._ftTransLabel = "";
+      }
+    } catch (e) {}
+  }
+  saveState();
+  renderSrStage2();
+}
+
+function setSrFullTextDecision(origIdx, dec, reason) {
+  const p = (STATE.sr.s2.papers || [])[origIdx];
+  if (!p) return;
+  p.ftDecision = dec;
+  if (typeof reason === "string" && reason.trim()) {
+    p.ftReason = reason.trim();
+  } else if (dec === "exclude") {
+    p.ftReason = p.ftReason || "未分類";
+  }
+  p.ftInheritedFromRound = "";
+  _syncSrDecisionLedger(p);
+  saveState();
+  if (window._READER_STATE && window._READER_STATE.srFullTextContext && STATE.workspace === "reader") {
+    renderReaderRightPane();
+    toast(`✓ 已記錄全文篩選結果：${dec === "include" ? "納入" : dec === "exclude" ? "排除" : "待定"}`);
+  } else {
+    renderSrStage2();
+  }
+}
+
+async function translateSrFullTextPage(origIdx, pageNum, force = false) {
+  const p = (STATE.sr.s2.papers || [])[origIdx];
+  if (!p || !p.pdfPath) return;
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線才能翻譯 PDF 頁面");
+  const enabledModels = (STATE.settings && STATE.settings.models || []).filter(m => m.enabled);
+  const modelId = STATE.sr.s2.translateModelId || (STATE.settings.roles && STATE.settings.roles.translator) || (enabledModels[0] && enabledModels[0].id) || "";
+  const uiLang = (window.PsychAII18n && typeof window.PsychAII18n.getLang === "function") ? window.PsychAII18n.getLang() : (STATE.lang || "zh-CN");
+  const targetLang = uiLang === "zh-TW" ? "zh-TW" : "zh-CN";
+  p._ftTranslating = true;
+  renderSrStage2();
+  try {
+    const res = await apiPost("/api/reader/translate", {
+      projectId: STATE.projectId,
+      filePath: p.pdfPath,
+      mode: "side_panel",
+      pageStart: pageNum,
+      pageEnd: pageNum,
+      targetLang,
+      force: !!force,
+      models: STATE.settings.models,
+      modelId,
+    });
+    p._ftTransText = res.translatedText || "";
+    p._ftTransLabel = res.translatedPagesLabel || `第 ${pageNum} 頁`;
+    if (res.cached) toast("⚡ 命中全域翻譯快取（零重複翻譯）！");
+  } catch (e) {
+    toast(`❌ 全文頁面翻譯失敗：${e.message}`);
+  } finally {
+    p._ftTranslating = false;
+    saveState();
+    renderSrStage2();
+  }
+}
+
+async function openSrFullTextInSharedReader(origIdx) {
+  const p = (STATE.sr.s2.papers || [])[origIdx];
+  if (!p || !p.pdfPath) return toast("⚠️ 請先綁定本篇 PDF 檔");
+  window._READER_STATE.srFullTextContext = { projectId: STATE.projectId, paperIdx: origIdx };
+  if (typeof switchWorkspace === "function") {
+    switchWorkspace("reader");
+  }
+  setTimeout(() => {
+    if (typeof selectReaderPdf === "function") selectReaderPdf(p.pdfPath);
+  }, 80);
+}
+
 function setSrDecision(dec, reason) {
-  const p = STATE.sr.s2.papers[STATE.sr.s2.activeIdx];
+  const st = STATE.sr.s2;
+  const idx = st.activeIdx;
+  const p = st.papers[idx];
   p.decision = dec;
-  p.reason = dec === "exclude" ? (reason || "未分類") : "";
-  saveState(); renderSrStage2();
+  if (typeof reason === "string" && reason.trim()) {
+    p.reason = reason.trim();
+  } else if (dec === "exclude") {
+    p.reason = p.reason || "未分類";
+  } else if (dec === "maybe") {
+    p.reason = p.reason || "";
+  }
+  p.inheritedFromRound = "";
+  _syncSrDecisionLedger(p);
+  if (!Array.isArray(st.screeningHistory)) st.screeningHistory = [];
+  if (dec === "include" || dec === "exclude") {
+    const pidKey = p.id || `R${idx + 1}`;
+    const existing = st.screeningHistory.findIndex(h => (h.id && h.id === pidKey) || (!h.id && h.idx === idx));
+    if (existing >= 0) {
+      st.screeningHistory[existing].decision = dec;
+      st.screeningHistory[existing].idx = idx;
+      st.screeningHistory[existing].id = pidKey;
+    } else {
+      st.screeningHistory.push({ idx, id: pidKey, decision: dec });
+    }
+  }
+  saveState();
+  if (st.asreviewEnabled && BACKEND_ONLINE && (dec === "include" || dec === "exclude")) {
+    runSrAsreviewRank(false, true);
+  } else {
+    renderSrStage2();
+  }
+}
+
+function jumpToNextSrConflict() {
+  const papers = STATE.sr.s2.papers || [];
+  const start = (STATE.sr.s2.activeIdx + 1) % Math.max(1, papers.length);
+  for (let offset = 0; offset < papers.length; offset++) {
+    const idx = (start + offset) % papers.length;
+    const x = papers[idx];
+    if ((x.aiA && x.aiB && x.aiA !== x.aiB) || x.decision === "maybe") {
+      STATE.sr.s2.activeIdx = idx;
+      renderSrStage2();
+      return toast(`⚡ 已跳至待仲裁文獻 ${x.id}`);
+    }
+  }
+  toast("✓ 目前沒有待仲裁的分歧文獻");
+}
+
+async function runSrDualAiScreen() {
+  if (!BACKEND_ONLINE) return toast("⚠️ 需要本機後端連線才能執行 AI 雙評初篩");
+  const st1 = STATE.sr.s1;
+  const st2 = STATE.sr.s2;
+  const enabledModels = (STATE.settings && STATE.settings.models || []).filter(m => m.enabled);
+  const mAId = st2.modelAId || (enabledModels[0] && enabledModels[0].id) || "";
+  const mBId = st2.modelBId || (enabledModels[1] && enabledModels[1].id) || mAId;
+  if (!mAId) return toast("⚠️ 請先於「⚙ 設定 → 模型連線池」啟用至少一個模型");
+  startLiveStatus("AI 雙評盲篩進行中", [
+    { ms: 0, msg: "正在由兩位獨立 AI 評委逐篇審查標題與摘要..." },
+    { ms: 4000, msg: "正在計算評委間信度 κ 與標記分歧文獻..." },
+  ]);
+  try {
+    const res = await apiPost("/api/sr/screen-ai", {
+      projectId: STATE.projectId,
+      pico: { framework: st1.framework, P: st1.P, I: st1.I, C: st1.C, O: st1.O },
+      records: st2.papers || [],
+      models: STATE.settings.models,
+      modelAId: mAId,
+      modelBId: mBId,
+      limit: 15,
+    });
+    st2.papers = res.records || st2.papers;
+    st2.lastKappa = res.kappa;
+    saveState();
+    renderSrStage2();
+    finishLiveStatus(true, `已完成 ${res.screenedNow} 篇雙評（一致率 ${res.agreementPct}%，κ=${res.kappa}，分歧 ${res.conflicts} 篇）`);
+    toast(`🤖 AI 雙評完成！本次評分 ${res.screenedNow} 篇，一致率 ${res.agreementPct}%（κ = ${res.kappa}），${res.conflicts} 篇待仲裁`);
+  } catch (e) {
+    finishLiveStatus(false, `AI 雙評失敗：${e.message}`);
+    toast(`❌ AI 雙評失敗：${e.message}`);
+  }
+}
+
+async function exportSrScreeningCsv() {
+  const records = (STATE.sr.s2 && STATE.sr.s2.papers) || [];
+  if (!records.length) return toast("⚠️ 目前沒有可匯出的篩選紀錄");
+  try {
+    const res = await apiPost("/api/sr/export-csv", {
+      projectId: STATE.projectId,
+      records,
+    });
+    const blob = new Blob(["\ufeff" + (res.csv || "")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `PRISMA_Screening_${STATE.projectId || "sr"}.csv`;
+    a.click();
+    toast(`💾 已匯出 ${res.count} 筆 PRISMA 篩選紀錄 CSV（同步存檔於 ${res.savedPath}）`);
+  } catch (e) {
+    toast(`❌ 匯出失敗：${e.message}`);
+  }
 }
 
 function renderSrStage3() {
@@ -11198,6 +13680,27 @@ function onNewProjCategoryChange(catId) {
   }
 }
 
+function _updateNewProjStartStageOptions(track) {
+  const sel = document.getElementById("newProjStartStage");
+  if (!sel) return;
+  if (track === "review") {
+    sel.innerHTML = `
+      <option value="1">階段 1：開始做系統性綜述前（PICO/SPIDER 問題定義與綜述規劃）</option>
+      <option value="2">階段 2：檢索式構建、PROSPERO 預註冊與跨庫文獻檢索</option>
+      <option value="3_abstract">⭐ 階段 3（準備篩摘要）：已有書目檔 → 匯入並開始標題／摘要篩選（含 ASReview）</option>
+      <option value="3_fulltext">⭐ 階段 3（準備篩全文）：已篩完摘要 → 匯入候選文獻／PDF 開始全文篩選（共用雙語精讀器）</option>
+      <option value="4">階段 4：已篩完全文 → 開始 PDF 證據萃取、RoB 2 偏倚評估與效應量整合</option>
+      <option value="5">階段 5：已有整合結果或草稿 → 開始 PRISMA 2020 論文撰寫與合規審查</option>`;
+  } else {
+    sel.innerHTML = `
+      <option value="1">從階段 1 開始（全新想法 Brainstorming 與文獻）</option>
+      <option value="2">從階段 2 開始（已有假設 → 需補齊階段 1 緒論與假設）</option>
+      <option value="3">從階段 3 開始（已有設計 → 需補齊階段 1–2 緒論與方法）</option>
+      <option value="4">從階段 4 開始（已有數據 → 需補齊階段 1–3 脈絡與數據）</option>
+      <option value="5">⭐ 從階段 5 開始（已有論文草稿 → 匯入既有稿件並反向補齊前置摘要）</option>`;
+  }
+}
+
 function onNewProjTypeChange(typeId) {
   const spec = RESEARCH_TYPE_REGISTRY[resolveResearchTypeId(typeId)] || RESEARCH_TYPE_REGISTRY.empirical_quant;
   const cbH = document.getElementById("newProjOptHyp");
@@ -11206,6 +13709,7 @@ function onNewProjTypeChange(typeId) {
   if (cbH) cbH.checked = !!spec.defaultHyp;
   if (cbE) cbE.checked = !!spec.defaultEmp;
   if (fEl) fEl.textContent = spec.focus;
+  _updateNewProjStartStageOptions(spec.track);
 }
 
 function createNewProjectFromModal() {
@@ -11216,7 +13720,9 @@ function createNewProjectFromModal() {
   const track = primary === "rebuttal" ? "rebuttal" : spec.track;
   const enHyp = document.getElementById("newProjOptHyp") ? !!document.getElementById("newProjOptHyp").checked : spec.defaultHyp;
   const enEmp = document.getElementById("newProjOptEmp") ? !!document.getElementById("newProjOptEmp").checked : spec.defaultEmp;
-  const startStage = Number(document.getElementById("newProjStartStage")?.value || 1);
+  const rawStartStage = String(document.getElementById("newProjStartStage")?.value || "1");
+  const srSubEntry = rawStartStage === "3_fulltext" ? "fulltext" : rawStartStage === "3_abstract" ? "setup" : "";
+  const startStage = Number(rawStartStage.split("_")[0] || 1);
   const localFolderPath = (document.getElementById("newProjFolderInput")?.value || "").trim();
   const id = "proj_" + Date.now().toString(36);
   upsertCurrentProjectMeta();
@@ -11238,7 +13744,7 @@ function createNewProjectFromModal() {
   fresh.priorHydration = {
     requiredUpTo: Math.max(0, startStage - 1),
     dismissed: false,
-    forceOpen: startStage > 1,
+    forceOpen: startStage > 1 && !(track === "review" && startStage === 3),
     sourceFiles: [],
     hydratedAt: "",
     summary: "",
@@ -11248,6 +13754,13 @@ function createNewProjectFromModal() {
     for (let i = 1; i < startStage; i++) preDone.push(i);
     fresh.srStage = startStage;
     fresh.srCompletedStages = preDone;
+    if (srSubEntry === "fulltext") {
+      fresh.sr.s2.viewMode = "fulltext";
+      fresh.sr.s2.setupDone = true;
+    } else if (srSubEntry === "setup") {
+      fresh.sr.s2.viewMode = "setup";
+      fresh.sr.s2.setupDone = false;
+    }
   } else {
     fresh.currentStage = startStage;
     fresh.completedStages = [];
@@ -11256,9 +13769,14 @@ function createNewProjectFromModal() {
   saveState();
   closeProjectsModal();
   renderAll();
-  toast(startStage > 1
-    ? `🎉 已建立「${name}」，請先於上方「前置階段材料補齊精靈」匯入階段 1–${startStage - 1} 材料！`
-    : `🎉 已建立「${name}」${localFolderPath ? "（已綁定本機資料夾）" : ""}，從階段 1 開始！`);
+  const entryMsg = srSubEntry === "fulltext"
+    ? `🎉 已建立「${name}」，直接進入「全文篩選」— 請先匯入已通過摘要篩選的候選書目檔！`
+    : srSubEntry === "setup"
+      ? `🎉 已建立「${name}」，直接進入「摘要篩選前設定」— 請先匯入書目檔並配置翻譯／ASReview！`
+      : startStage > 1
+        ? `🎉 已建立「${name}」，請先於上方「前置階段材料補齊精靈」匯入階段 1–${startStage - 1} 材料！`
+        : `🎉 已建立「${name}」${localFolderPath ? "（已綁定本機資料夾）" : ""}，從階段 1 開始！`;
+  toast(entryMsg);
 }
 
 async function bindProjectLocalFolder(id) {
@@ -13350,8 +15868,24 @@ function renderReaderRightPane() {
   if (!rs.pages || typeof rs.pages !== "object") rs.pages = {};
   const translatedPageNums = Object.keys(rs.pages).map(Number).filter(n => n > 0).sort((a, b) => a - b);
   const curPageTranslated = !!rs.pages[String(curPg)];
+  const ftCtx = rs.srFullTextContext;
+  const ftPaper = (ftCtx && STATE.sr && STATE.sr.s2 && STATE.sr.s2.papers) ? STATE.sr.s2.papers[ftCtx.paperIdx] : null;
+  const ftDockHtml = ftPaper ? `
+    <div style="margin-bottom:10px;padding:9px 11px;border-radius:9px;background:#eff6ff;border:1.5px solid #60a5fa;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+        <span style="font-size:12px;font-weight:800;color:#1e40af;">⚖ PRISMA 全文篩選連動：[${esc(ftPaper.id)}] ${esc((ftPaper.title || "").slice(0, 46))}</span>
+        <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="window._READER_STATE.srFullTextContext=null;if(typeof switchWorkspace==='function'){switchWorkspace('sr');STATE.sr.s2.viewMode='fulltext';goStage(3);}">← 返回全文篩選列表</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <button class="btn ${ftPaper.ftDecision === "include" ? "btn-success" : "btn-outline"} btn-sm" style="font-size:11.4px;" onclick="setSrFullTextDecision(${ftCtx.paperIdx}, 'include', '')">✓ 全文納入</button>
+        <button class="btn ${ftPaper.ftDecision === "maybe" ? "btn-primary" : "btn-outline"} btn-sm" style="font-size:11.4px;" onclick="setSrFullTextDecision(${ftCtx.paperIdx}, 'maybe', '')">? 全文待定</button>
+        <button class="btn ${ftPaper.ftDecision === "exclude" ? "btn-rose" : "btn-outline"} btn-sm" style="font-size:11.4px;" onclick="setSrFullTextDecision(${ftCtx.paperIdx}, 'exclude', STATE.sr.s2.papers[${ftCtx.paperIdx}].ftReason||'')">✕ 全文排除</button>
+        <input type="text" value="${esc(ftPaper.ftNotes || "")}" placeholder="📝 全文注記..." style="flex:1;min-width:140px;font-size:11.4px;padding:3px 7px;" oninput="STATE.sr.s2.papers[${ftCtx.paperIdx}].ftNotes=this.value;saveState();" />
+      </div>
+    </div>` : "";
 
   right.innerHTML = `
+    ${ftDockHtml}
     <div class="card-title">
       <span>🧠 翻譯結果與閱讀輔助（右側操作區）</span>
       <div class="chip-row" style="margin:0;">
@@ -13396,9 +15930,9 @@ function renderReaderRightPane() {
 
         <div class="field-row" style="margin-bottom:8px;">
           <div>
-            <label class="field-label">翻譯模型（已自動匯入你原本的 DeepSeek / OpenAI Key）</label>
+            <label class="field-label">翻譯引擎／模型（支援免費免 Key 翻譯與各類大模型）</label>
             <select onchange="window._READER_STATE.translateModelId=this.value;saveReaderPrefs();">
-              ${enabledModels.map(m => `<option value="${m.id}" ${rs.translateModelId === m.id ? "selected" : ""}>${esc(m.name)}</option>`).join("")}
+              ${_renderTranslationModelOptions(rs.translateModelId || "free_auto_mt", enabledModels)}
             </select>
           </div>
           ${rs.translateMode === "side_panel" ? `

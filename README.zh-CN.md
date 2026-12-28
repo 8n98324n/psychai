@@ -1,4 +1,4 @@
-<div align="right"><sub>版本：<b>v0.2.0</b> · 最后更新：<b>2026-12-27</b></sub></div>
+<div align="right"><sub>版本：v0.2.0 · 最后更新：2026-12-27</sub></div>
 
 <div align="center">
 
@@ -38,16 +38,7 @@ pip install -e .
    ```bash
    pip install -e ".[llm]"
    ```
-2. 方式 A — 本地免费离线模型 Ollama（IRB 隐私与零费用首选）：
-   - 前往 https://ollama.com/download 下载并安装 Ollama（Windows / macOS / Linux）。
-   - 按显存／内存容量拉取模型：
-     ```bash
-     ollama pull qwen2.5:7b      # 8 GB 显存 / 16 GB 内存
-     ollama pull qwen2.5:14b     # 12–16 GB 显存
-     ollama pull qwen2.5vl:7b    # 多模态视觉语言模型
-     ```
-   - 将 OpenAI 兼容端点指向 `http://127.0.0.1:11434/v1` 即可离线调用。
-3. 方式 B — 云端 API Key：
+2. 方式 A — 云端 API Key（最推荐：配置最快、推理与写作能力最强）：
    - 设置环境变量（或写入本地 `.env`，切勿提交至 Git）：
      ```bash
      export OPENAI_API_KEY="your-key"
@@ -56,7 +47,18 @@ pip install -e .
      export DEEPSEEK_API_KEY="your-key"
      export DASHSCOPE_API_KEY="your-key"
      ```
-4. 方式 C — 远程实验室 GPU 服务器（SSH 隧道连接 vLLM / Ollama）：
+3. 方式 B — 订阅制 CLI 代理（免额外 API 计费）：
+   - 在本地终端安装并登录已订阅的 CLI 工具（`claude`、`codex`、`agy`、`opencode`、`qwen`、`kimi`、`zcode`、`codebuddy`）即可直接调用。
+4. 方式 C — 本地免费离线模型 Ollama（适合 IRB 隐私与离线环境）：
+   - 前往 https://ollama.com/download 下载并安装 Ollama（Windows / macOS / Linux）。
+   - 按显存／内存容量拉取模型：
+     ```bash
+     ollama pull qwen2.5:7b      # 8 GB 显存 / 16 GB 内存
+     ollama pull qwen2.5:14b     # 12–16 GB 显存
+     ollama pull qwen2.5vl:7b    # 多模态视觉语言模型
+     ```
+   - 将 OpenAI 兼容端点指向 `http://127.0.0.1:11434/v1` 即可离线调用。
+5. 方式 D — 远程实验室 GPU 服务器（SSH 隧道连接 vLLM / Ollama）：
    ```bash
    ssh -N -L 11434:127.0.0.1:11434 user@your-lab-gpu-server
    ```
@@ -88,6 +90,7 @@ flake8 src/psychai
 - 零代码图形化科研工作台：[PsychAI Research Assistant](../research_assistant)
 
 
+
 ## 开源许可与引用方式
 
 本项目采用 GNU Affero General Public License v3.0（AGPL-3.0） 开源许可，完整条款请参阅 [`LICENSE`](./LICENSE)。
@@ -116,3 +119,28 @@ flake8 src/psychai
   url     = {https://doi.org/10.31234/wzffu_v1}
 }
 ```
+
+## AI 辅助开发与作者贡献说明
+
+本项目秉持开放科学与学术透明原则，明确披露人类作者与人工智能（AI）在本函数库中的分工：
+
+- 人类作者核心主导（刘世群 / Ivan Liu）：提出三层式面向对象架构、心理学多模态特征体系（9 大模态与 POPL 开放心理词典）、防数据泄漏交叉验证、概率校准（ECE/Brier）与置换负对照规范，并提供源自情感计算课程的原始算法原型；全程主导算法验收并对本库承担最终责任。
+- AI 编程助手的角色（开发期）：在人类作者的架构指导与代码审查下，AI 编程代理（如 Antigravity/Gemini、Claude Code、Codex 等）协助完成面向对象模块重构、英文注释与类型标注补全、统一三段式输出接口适配与单元测试编写；所有代码均经确定性数值保真度验证后方才合入仓库。
+- AI 在运行期的严格边界：第 1 层（特征提取）与第 2 层（融合／统计／心理测量／机器学习）100% 为确定性数学与统计运算，完全不调用任何大语言模型；仅第 3 层（`psychai.llm`）在研究者显式调用时提供可选的模态路由推理与特征转文本功能。
+
+## 开源致谢与参考项目
+
+`psychai` 在核心算法实现中基于以下开源科研库与文档／出版工具构建，特此致谢：
+
+- 多模态、统计、NLP 与机器学习底层库：[MediaPipe](https://github.com/google-ai-edge/mediapipe)、[openSMILE](https://github.com/audeering/opensmile-python)、[MNE-Python](https://github.com/mne-tools/mne-python)、[SHAP](https://github.com/shap/shap)、[scikit-learn](https://github.com/scikit-learn/scikit-learn)、[XGBoost](https://github.com/dmlc/xgboost)、[PyTorch](https://github.com/pytorch/pytorch)、[statsmodels](https://github.com/statsmodels/statsmodels)、[Plotly](https://github.com/plotly/plotly.py)、[OpenCV](https://github.com/opencv/opencv)、[Gensim](https://github.com/piskvorky/gensim)、[jieba](https://github.com/fxsjy/jieba)、[OpenCC](https://github.com/BYVoid/OpenCC) 与 [Ollama](https://github.com/ollama/ollama)。
+- 文档提取与投稿体检模块：[BabelDOC](https://github.com/funstory-ai/BabelDOC)（启发 `psychai.document` 双栏 PDF 版面提取）与 [PaperPush](https://github.com/pachterlab/paperpush)（BSD-2-Clause；启发 `psychai.publishing` 投稿前合规体检）。
+
+---
+
+## 第三方开源授权与版权宣告
+
+本项目整合、封装或改写参考了多项开源科研项目与工具函数库，包括 **ASReview**（Apache-2.0）、**OpenScientist**（Apache-2.0）、**BabelDOC**（AGPL-3.0）、**PaperPush**（GPL-3.0）、**IS2AI 红外热成像地标**（MIT）、**MediaPipe**（Apache-2.0）、**PyMuPDF**（AGPL-3.0）、**openSMILE**（Python 封装为 MIT，但底层引擎仅限**非商业学术研究免费使用**，商业用途需另向 audEERING GmbH 获取授权），以及公开教学数据集（**CREMA-D** ODbL v1.0、**BIDMC** ODC-By v1.0、**NeuroKit2** MIT、**GoEmotions** Apache-2.0、**KTH / UCI EEG** 学术研究授权）。
+
+- 所有改写或整合自 Apache-2.0、MIT、BSD、GPL-3.0 与 AGPL-3.0 项目的模块均与本仓库授权条款完全兼容，并依法保留原作者版权声明与修改说明（不代表原作者或机构的背书）。
+- 公开数据集一律保留其原始授权条款，**不适用**本仓库的代码开源协议，仅供学术研究与教学示范。
+- 完整第三方开源软件、预训练模型与数据集授权清册请见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。

@@ -1317,14 +1317,15 @@
     const cfg = diag.config || {};
     const uiLang = typeof window.getUiLang === "function" ? window.getUiLang() : "zh-TW";
     const isZhCN = uiLang === "zh-CN";
-    const primaryChannelLabel = isZhCN ? "騰訊問卷（大陸直連）" : "Google 表單（國際／繁中／英文）";
-    const primaryBtnLabel = isZhCN ? "🇨🇳 複製脫敏報告並打開騰訊問卷" : "🌐 複製脫敏報告並打開 Google 表單";
-    const altBtnHtml = isZhCN
-      ? `<button type="button" class="btn btn-outline btn-sm" onclick="window._submitFeedbackChannel('google')">🌐 改用 Google 表單</button>`
-      : `<button type="button" class="btn btn-outline btn-sm" onclick="window._submitFeedbackChannel('tencent')">🇨🇳 改用騰訊問卷</button>`;
-    const hintText = isZhCN
-      ? (cfg.supportHintZhCN || cfg.supportHint || "點擊按鈕會自動複製已脫敏的診斷報告並開啟騰訊問卷，進入後直接貼上 (Ctrl+V) 提交即可。")
-      : (cfg.supportHintGlobal || cfg.supportHint || "點擊按鈕會自動複製已脫敏的診斷報告並開啟 Google 表單，進入後直接貼上 (Ctrl+V) 提交即可。");
+    const hasJinshanWebhook = Boolean(cfg.jinshanWebhookUrl && cfg.jinshanWebhookUrl.trim());
+    const hasJinshanForm = Boolean(cfg.jinshanFormUrl && cfg.jinshanFormUrl.trim());
+    const useJinshanFormOpen = isZhCN && !hasJinshanWebhook && hasJinshanForm;
+    const targetRouteLabel = (isZhCN && hasJinshanWebhook)
+      ? "金山多維表（大陸直連・站內直接送出）"
+      : useJinshanFormOpen
+        ? "金山表單（大陸直連）"
+        : "Google 表單（站內直接送出）";
+    const primaryBtnText = useJinshanFormOpen ? "📄 複製脫敏報告並打開金山表單" : "📨 直接送出回報";
     const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const defaultType = prefillError ? "Bug" : "Feature";
     const defaultDesc = prefillError ? `遭遇錯誤訊息：\n${prefillError}\n\n重現步驟：\n1. ` : "";
@@ -1332,12 +1333,12 @@
     modal.innerHTML = `
       <div style="background:#fff;border-radius:14px;max-width:680px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(15,23,42,.35);overflow:hidden;">
         <div class="modal-head" style="padding:13px 18px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;background:#f8fafc;">
-          <span style="font-size:15px;font-weight:800;color:#0f172a;">🐞 錯誤回報與功能建議（${primaryChannelLabel}）</span>
+          <span style="font-size:15px;font-weight:800;color:#0f172a;">🐞 錯誤回報與功能建議（${targetRouteLabel}）</span>
           <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('psychaiFeedbackModal').style.display='none'">✕ 關閉</button>
         </div>
         <div class="modal-body" style="padding:14px 18px;overflow-y:auto;display:grid;gap:10px;">
           <div style="padding:8px 11px;background:#f0fdf4;border:1px solid #86efac;border-radius:8px;font-size:12px;color:#166534;line-height:1.5;">
-            🔒 <b>隱私保護保證：</b>診斷報告已自動遮罩所有 API Key、本機路徑、帳號名稱與受試者數據，且絕不會在背景自動上傳；送出前你可於下方完整預覽內容。
+            🔒 <b>隱私與只寫不讀保證：</b>報告已自動遮罩所有 API Key、本機路徑、帳號名稱與受試者數據；送出後僅單向寫入開發者後台（不會跳轉外部網頁，其他使用者也無法讀取您的回報）。
           </div>
           <div style="display:grid;grid-template-columns:160px 1fr;gap:8px;">
             <div>
@@ -1349,8 +1350,8 @@
               </select>
             </div>
             <div>
-              <label class="field-label">簡短標題</label>
-              <input id="fbTitleInp" type="text" class="form-input" placeholder="例如：階段 4 數據預處理出現錯誤／希望新增某功能..." oninput="window._refreshFeedbackPreview()" />
+              <label class="field-label">簡短標題 *</label>
+              <input id="fbTitleInp" type="text" class="form-input" value="${esc(prefillError ? prefillError.slice(0, 80) : "")}" placeholder="例如：階段 4 數據預處理出現錯誤／希望新增某功能..." oninput="window._refreshFeedbackPreview()" />
             </div>
           </div>
           <div>
@@ -1363,18 +1364,17 @@
           </label>
           <div>
             <label class="field-label">脫敏報告預覽（送出內容完全透明）</label>
-            <textarea id="fbPreviewBox" rows="7" readonly style="width:100%;font-family:monospace;font-size:11.4px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:8px;color:#334155;"></textarea>
+            <textarea id="fbPreviewBox" rows="6" readonly style="width:100%;font-family:monospace;font-size:11.4px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:8px;color:#334155;"></textarea>
           </div>
-          <div style="font-size:11.6px;color:#475569;">💡 ${esc(hintText)}</div>
+          <div id="fbSubmitStatus" style="font-size:12.2px;font-weight:700;display:none;"></div>
         </div>
         <div class="modal-foot" style="padding:12px 18px;border-top:1px solid #e2e8f0;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-outline btn-sm" onclick="window._copyFeedbackReport()">📋 僅複製報告</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="window._copyFeedbackReport()">📋 複製報告</button>
             <button type="button" class="btn btn-outline btn-sm" onclick="window._downloadFeedbackReport()">💾 匯出診斷檔 (.md)</button>
-            ${altBtnHtml}
             ${cfg.githubIssuesUrl ? `<button type="button" class="btn btn-outline btn-sm" onclick="window._openFeedbackGithub()">🐙 GitHub Issues</button>` : ""}
           </div>
-          <button type="button" class="btn btn-primary" onclick="window._submitFeedbackChannel('${isZhCN ? "tencent" : "google"}')">${primaryBtnLabel}</button>
+          <button type="button" id="fbDirectSubmitBtn" class="btn btn-primary" onclick="window._submitFeedbackDirect()">${primaryBtnText}</button>
         </div>
       </div>`;
     modal.style.display = "flex";
@@ -1403,19 +1403,92 @@
     }
   };
 
-  window._submitFeedbackChannel = async function (channel) {
-    await window._copyFeedbackReport();
-    const cfg = window._LAST_FEEDBACK_DIAG?.config || {};
-    const isTencent = channel === "tencent";
-    const url = isTencent
-      ? (cfg.tencentSurveyUrl || "https://wj.qq.com/")
-      : (cfg.googleFormUrl || "https://docs.google.com/forms/");
-    if (typeof window.toast === "function") {
-      window.toast(isTencent
-        ? "🇨🇳 已複製脫敏報告並開啟騰訊問卷，請於問卷欄位按 Ctrl+V 貼上提交！"
-        : "🌐 已複製脫敏報告並開啟 Google 表單，請於表單欄位按 Ctrl+V 貼上提交！");
+  window._submitFeedbackDirect = async function () {
+    const btn = document.getElementById("fbDirectSubmitBtn");
+    const stEl = document.getElementById("fbSubmitStatus");
+    const fbType = document.getElementById("fbTypeSel")?.value || "Bug";
+    const titleTxt = (document.getElementById("fbTitleInp")?.value || "").trim();
+    const descTxt = (document.getElementById("fbDescInp")?.value || "").trim();
+    const attach = !!document.getElementById("fbAttachChk")?.checked;
+    if (!titleTxt && !descTxt) {
+      if (typeof window.toast === "function") window.toast("⚠️ 請先填寫簡短標題或詳細說明");
+      return;
     }
-    window.open(url, "_blank", "noopener");
+    const diag = window._LAST_FEEDBACK_DIAG || {};
+    const env = diag.env || {};
+    const appName = (window.PsychAIStageRegistry && window.PsychAIStageRegistry.getActiveProfile().appName) || "PsychAI Scientist";
+    const uiLang = typeof window.getUiLang === "function" ? window.getUiLang() : "zh-TW";
+    const cfg0 = diag.config || {};
+    if (uiLang === "zh-CN" && !cfg0.jinshanWebhookUrl && cfg0.jinshanFormUrl) {
+      await window._copyFeedbackReport();
+      if (typeof window.toast === "function") window.toast("📄 已複製脫敏報告並開啟金山表單，請直接貼上提交！");
+      window.open(cfg0.jinshanFormUrl, "_blank", "noopener");
+      return;
+    }
+    const stageStr = window.STATE ? `track=${window.STATE.researchTrack || "empirical"}, stage=${window.STATE.currentStage || 1}` : "";
+    const envSummary = `OS=${env.os || navigator.platform || "unknown"} | Py=${env.python || "unknown"} | ${stageStr}`;
+    const diagText = attach ? (document.getElementById("fbPreviewBox")?.value || "") : "";
+
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ 正在送出回報..."; }
+    if (stEl) { stEl.style.display = "block"; stEl.style.color = "#0369a1"; stEl.textContent = "⏳ 正在加密送出脫敏回報，請稍候..."; }
+    try {
+      const resp = await fetch("/api/feedback/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appName,
+          language: uiLang,
+          type: fbType,
+          title: titleTxt || descTxt.slice(0, 80),
+          description: descTxt,
+          environment: envSummary,
+          diagnostics: diagText,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      const chName = data.channel === "jinshan" ? "金山表單" : "Google 表單";
+      if (stEl) { stEl.style.color = "#059669"; stEl.textContent = `✅ 已成功送出至 ${chName}！感謝您的回饋！`; }
+      if (typeof window.toast === "function") window.toast(`✅ 回報已直接送出（通道：${chName}），感謝您的協助！`);
+      setTimeout(() => {
+        const modal = document.getElementById("psychaiFeedbackModal");
+        if (modal) modal.style.display = "none";
+      }, 1200);
+    } catch (err) {
+      // Fallback: if backend (e.g. WSL without proxy) cannot reach Google directly, submit silently via browser (inherits OS proxy, zero redirect, write-only)
+      const cfg = (window._LAST_FEEDBACK_DIAG && window._LAST_FEEDBACK_DIAG.config) || {};
+      const gUrl = cfg.googleFormResponseUrl || "";
+      const gFields = cfg.googleFields || {};
+      if (gUrl && !(uiLang === "zh-CN" && cfg.jinshanWebhookUrl)) {
+        try {
+          const fd = new URLSearchParams();
+          fd.set(gFields.app || "entry.40206950", appName);
+          fd.set(gFields.language || "entry.1394273054", uiLang);
+          fd.set(gFields.type || "entry.547178651", fbType);
+          fd.set(gFields.title || "entry.1037149654", titleTxt || descTxt.slice(0, 80));
+          fd.set(gFields.description || "entry.2102484317", descTxt);
+          fd.set(gFields.environment || "entry.6150067", envSummary);
+          fd.set(gFields.diagnostics || "entry.841314823", diagText);
+          await fetch(gUrl, {
+            method: "POST",
+            mode: "no-cors",
+            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+            body: fd.toString(),
+          });
+          if (stEl) { stEl.style.color = "#059669"; stEl.textContent = "✅ 已成功送出至 Google 表單！感謝您的回饋！"; }
+          if (typeof window.toast === "function") window.toast("✅ 回報已直接送出（通道：Google 表單），感謝您的協助！");
+          setTimeout(() => {
+            const modal = document.getElementById("psychaiFeedbackModal");
+            if (modal) modal.style.display = "none";
+          }, 1200);
+          return;
+        } catch (_) {}
+      }
+      if (stEl) { stEl.style.color = "#dc2626"; stEl.textContent = `⚠️ 送出失敗：${err.message}（可改用下方「匯出診斷檔」或「複製報告」）`; }
+      if (typeof window.toast === "function") window.toast(`❌ 回報送出失敗：${err.message}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "📨 直接送出回報"; }
+    }
   };
 
   window._openFeedbackGithub = function () {
